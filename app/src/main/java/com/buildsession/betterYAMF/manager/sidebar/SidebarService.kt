@@ -205,9 +205,7 @@ class SidebarService : Service() {
         val viewWidth = binding.root.width
         val viewHeight = binding.root.height
 
-        val savedX = SidebarGeometry.savedX(config, landscape)
-        val maxX = (metrics.widthPixels - viewWidth).coerceAtLeast(0)
-        params.x = if (savedX == SidebarGeometry.UNSET) maxX else savedX.coerceIn(0, maxX)
+        params.x = SidebarGeometry.sideX(config.sidebarOnRight, viewWidth, metrics.widthPixels)
         params.y = SidebarGeometry.clampY(configY(landscape), viewHeight, metrics.heightPixels)
 
         runCatching { windowManager.updateViewLayout(binding.root, params) }
@@ -215,12 +213,7 @@ class SidebarService : Service() {
     }
 
     private fun applyMirror() {
-        val mirrored = SidebarGeometry.isMirrored(
-            params.x,
-            binding.rootSidebar.width,
-            resources.displayMetrics.widthPixels
-        )
-        binding.rootSidebar.scaleX = if (mirrored) -1f else 1f
+        binding.rootSidebar.scaleX = if (config.sidebarOnRight) -1f else 1f
     }
 
     private fun createNotification(): Notification {

@@ -1,37 +1,23 @@
 package com.buildsession.betterYAMF.manager.sidebar
 
-import com.buildsession.betterYAMF.common.model.Config
-
 /**
  * Where the floating sidebar sits on screen.
  *
- * The sidebar used to be a boolean: left or right edge. It now remembers a real
- * horizontal offset so it can be dropped anywhere, and the side it ends up on
- * decides whether the layout gets mirrored. Until the user moves it for the
- * first time there is no offset yet, and the sidebar starts on the right edge.
+ * The bar only lives against one edge: dragging it sideways flips the side once
+ * its centre crosses the middle of the display, and it never stays mid screen.
+ * The vertical offset is free.
  */
 object SidebarGeometry {
-    const val UNSET = Int.MIN_VALUE
 
-    fun savedX(config: Config, landscape: Boolean): Int =
-        if (landscape) config.landscapeX else config.portraitX
+    /** X offset for a window of [viewWidth] on the requested [onRight] edge. */
+    fun sideX(onRight: Boolean, viewWidth: Int, screenWidth: Int): Int =
+        if (onRight) (screenWidth - viewWidth).coerceAtLeast(0) else 0
 
-    fun isPlaced(config: Config, landscape: Boolean): Boolean =
-        savedX(config, landscape) != UNSET
+    /** A card whose centre passed the middle of the screen belongs to the right. */
+    fun isOnRight(centreX: Int, screenWidth: Int): Boolean =
+        centreX > screenWidth / 2
 
-    /**
-     * Mirror the sidebar when its centre is on the right half of the display so
-     * the rounded corners and the drag handle keep facing inwards.
-     */
-    fun isMirrored(x: Int, viewWidth: Int, screenWidth: Int): Boolean {
-        if (x == UNSET) return true
-        return x + viewWidth / 2 > screenWidth / 2
-    }
-
-    /**
-     * Keeps a window fully on screen. Without this the bar can be dragged past
-     * the bottom edge and the menu opened from it ends up half outside.
-     */
+    /** Keeps a window fully on screen. */
     fun clampY(y: Int, contentHeight: Int, screenHeight: Int): Int {
         val max = (screenHeight - contentHeight).coerceAtLeast(0)
         return y.coerceIn(0, max)

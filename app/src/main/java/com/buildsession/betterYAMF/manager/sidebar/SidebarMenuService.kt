@@ -349,49 +349,42 @@ class SidebarMenuService() : LifecycleService() {
     private fun isLandscape(): Boolean =
         resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    private fun configX(landscape: Boolean): Int =
-        if (landscape) config.landscapeX else config.portraitX
-
     private fun configY(landscape: Boolean): Int =
         if (landscape) config.landscapeY else config.portraitY
 
     /**
-     * Places the card where the user left it, or against the right edge the
-     * first time. The offset is applied as a translation from wherever the
-     * layout put the card, so it does not depend on the constraints.
+     * Puts the card back on its edge and at the stored height. The side comes
+     * from the config, never from an arbitrary horizontal offset.
      */
     private fun applyStoredPosition() {
         val landscape = isLandscape()
         val metrics = resources.displayMetrics
         val card = binding.llSidebarMenu
 
-        val savedX = configX(landscape)
         val maxX = (metrics.widthPixels - card.width).coerceAtLeast(0)
         val maxY = (metrics.heightPixels - card.height).coerceAtLeast(0)
 
-        val targetX = if (savedX == SidebarGeometry.UNSET) maxX else savedX.coerceIn(0, maxX)
+        val targetX = if (config.sidebarOnRight) maxX else 0
         val targetY = configY(landscape).coerceIn(0, maxY)
 
         card.translationX = (targetX - card.left).toFloat()
         card.translationY = (targetY - card.top).toFloat()
-
     }
-
-    /** Absolute position of the card on screen. */
-    private fun cardX(): Int = binding.llSidebarMenu.left + binding.llSidebarMenu.translationX.toInt()
 
     private fun cardY(): Int = binding.llSidebarMenu.top + binding.llSidebarMenu.translationY.toInt()
 
-    /** Dragging the handle moves the card and remembers the position. */
+    /**
+     * The handle only moves the card up and down. Horizontally it sticks to an
+     * edge, and it swaps sides as soon as its centre crosses the middle.
+     */
     private fun handleSidebarDrag() {
         val handle = binding.dragHandle
         val card = binding.llSidebarMenu
         val metrics = resources.displayMetrics
 
-        var downX = 0f
         var downY = 0f
-        var startX = 0f
         var startY = 0f
+        var onRight = config.sidebarOnRight
 
         handle.setOnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -399,23 +392,32 @@ class SidebarMenuService() : LifecycleService() {
                     // Without this the ScrollView around the card steals the
                     // vertical movement and the drag turns into a scroll.
                     handle.parent?.requestDisallowInterceptTouchEvent(true)
-                    downX = event.rawX
                     downY = event.rawY
-                    startX = card.translationX
                     startY = card.translationY
+                    onRight = config.sidebarOnRight
                     true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val maxTx = (metrics.widthPixels - card.width - card.left).toFloat()
-                    val maxTy = (metrics.heightPixels - card.height - card.top).toFloat()
-                    card.translationX = (startX + (event.rawX - downX)).coerceIn(-card.left.toFloat(), maxTx)
-                    card.translationY = (startY + (event.rawY - downY)).coerceIn(-card.top.toFloat(), maxTy)
+                    val maxY = (metrics.heightPixels - card.height - card.top).toFloat()
+                    card.translationY =
+                        (startY + (event.rawY - downY)).coerceIn(-card.top.toFloat(), maxY)
+
+                    val side = SidebarGeometry.isOnRight(
+                        card.left + card.translationX.toInt() + card.width / 2,
+                        metrics.widthPixels
+                    )
+                    if (side != onRight) {
+                        onRight = side
+                        val maxX = (metrics.widthPixels - card.width).coerceAtLeast(0)
+                        val targetX = if (onRight) maxX else 0
+                        card.translationX = (targetX - card.left).toFloat()
+                    }
                     true
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    savePosition()
+                    savePosition(onRight)
                     true
                 }
 
@@ -424,17 +426,15 @@ class SidebarMenuService() : LifecycleService() {
         }
     }
 
-    private fun savePosition() {
-        val x = cardX()
+    private fun savePosition(onRight: Boolean) {
         val y = cardY()
 
         if (isLandscape()) {
-            config.landscapeX = x
             config.landscapeY = y
         } else {
-            config.portraitX = x
             config.portraitY = y
         }
+        config.sidebarOnRight = onRight
 
         YAMFManagerProxy.updateConfig(gson.toJson(config))
     }
