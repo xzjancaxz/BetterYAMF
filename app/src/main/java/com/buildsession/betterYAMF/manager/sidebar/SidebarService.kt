@@ -59,6 +59,8 @@ class SidebarService : Service() {
 
     private var colorString = "#FFFFFF"
 
+    private val TAG = "YAMFSidebar"
+
     override fun onBind(intent: Intent?): IBinder? {
         return null
     }
@@ -165,6 +167,7 @@ class SidebarService : Service() {
                     // Only the handle on top moves the bar. The rest of it is a
                     // button, so touching it never shifts the window by accident.
                     dragFromHandle = event.y <= handleZonePx()
+                    Log.d(TAG, "down y=${event.y.toInt()} zone=${handleZonePx().toInt()} drag=$dragFromHandle params=${params.x},${params.y}")
                     storeTouchs(event)
                     if (dragFromHandle) movable = true
                     true
@@ -245,6 +248,7 @@ class SidebarService : Service() {
         params.x = if (savedX == SidebarGeometry.UNSET) maxX else savedX.coerceIn(0, maxX)
         params.y = SidebarGeometry.clampY(configY(landscape), viewHeight, metrics.heightPixels)
 
+        Log.d(TAG, "stored x=${params.x} y=${params.y} view=${viewWidth}x${viewHeight} confX=$savedX confY=${configY(landscape)}")
         runCatching { windowManager.updateViewLayout(binding.root, params) }
         applyMirror()
     }
@@ -283,6 +287,7 @@ class SidebarService : Service() {
             metrics.heightPixels
         )
 
+        Log.d(TAG, "move x=${params.x} y=${params.y} movable=$movable")
         if (movable) {
             windowManager.updateViewLayout(binding.root, params)
 
