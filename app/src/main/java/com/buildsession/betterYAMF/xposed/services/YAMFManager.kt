@@ -106,7 +106,16 @@ object YAMFManager : IYAMFManager.Stub() {
                         // consider adding it to smoothFreeformTasks if it's not already there.
                         // Or if it's moved to FULLSCREEN, remove it.
                         if (config.windowMode == 1) {
-                            val windowingMode = XposedHelpers.getIntField(taskInfo, "windowingMode")
+                            // RunningTaskInfo has no public "windowingMode" field on
+                            // every build; reading it blindly throws NoSuchFieldError
+                            // inside system_server and takes the phone down.
+                            val windowingMode = runCatching {
+                                XposedHelpers.getIntField(taskInfo, "windowingMode")
+                            }.getOrElse {
+                                runCatching {
+                                    XposedHelpers.callMethod(taskInfo, "getWindowingMode") as Int
+                                }.getOrDefault(1)
+                            }
                             if (windowingMode == WINDOWING_MODE_FREEFORM) {
                                 val topActivity = taskInfo.topActivity
                                 if (topActivity != null && pendingSmoothFreeformApps.contains(topActivity)) {

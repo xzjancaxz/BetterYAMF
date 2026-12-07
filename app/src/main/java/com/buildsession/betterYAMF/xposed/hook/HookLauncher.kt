@@ -77,6 +77,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     private var isRegistered = false
+    private var hooksInstalled = false
 
     private val mDropZoneRect = Rect()
     private val mMainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
@@ -353,16 +354,23 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         TAG,
                         "receive config hookRecent=$hookRecent hookTaskbar=$hookTaskbar hookPopup=$hookPopup hookTranslucentTaskbar=$hookTransientTaskbar"
                     ) */
+                    // The values are refreshed on every message, but the hooks
+                    // themselves are installed only once. Unregistering here used
+                    // to freeze the settings at whatever was stored at boot, so
+                    // changing the freeform corner never reached the gesture.
                     dropCorner = intent.getIntExtra(EXTRA_DROP_CORNER, 0)
-                    if (hookRecent) runCatching { hookRecent(lpparam) }.onFailure { e ->
-                        log(TAG, "hook recent failed", e) }
-                    if (hookTaskbar) runCatching { hookTaskbar(lpparam) }.onFailure { e ->
-                        log(TAG, "hook taskbar failed", e) }
-                    if (hookPopup) runCatching { hookPopup(lpparam) }.onFailure { e ->
-                        log(TAG, "hook popup failed", e) }
-                    if (hookTransientTaskbar) runCatching { hookTransientTaskbar(lpparam) }.onFailure { e ->
-                        log(TAG, "hook transient failed", e) }
-                    application.unregisterReceiver(this)
+
+                    if (!hooksInstalled) {
+                        hooksInstalled = true
+                        if (hookRecent) runCatching { hookRecent(lpparam) }.onFailure { e ->
+                            log(TAG, "hook recent failed", e) }
+                        if (hookTaskbar) runCatching { hookTaskbar(lpparam) }.onFailure { e ->
+                            log(TAG, "hook taskbar failed", e) }
+                        if (hookPopup) runCatching { hookPopup(lpparam) }.onFailure { e ->
+                            log(TAG, "hook popup failed", e) }
+                        if (hookTransientTaskbar) runCatching { hookTransientTaskbar(lpparam) }.onFailure { e ->
+                            log(TAG, "hook transient failed", e) }
+                    }
                 }
                 application.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
                     `package` = "android"
