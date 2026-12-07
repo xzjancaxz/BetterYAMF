@@ -167,8 +167,6 @@ class SidebarService : Service() {
         binding.clickMask.setOnTouchListener { v, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    downRawX = event.rawX
-                    downRawY = event.rawY
                     dragging = false
                     // Only the handle on top moves the bar. The rest of it is a
                     // button, so touching it never shifts the window by accident.
