@@ -21,6 +21,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.buildsession.betterYAMF.BuildConfig
 import com.buildsession.betterYAMF.R
 import com.buildsession.betterYAMF.common.getAttr
+import com.buildsession.betterYAMF.common.ConfigStore
 import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.common.model.Config
 import com.buildsession.betterYAMF.common.runMain
@@ -152,8 +153,7 @@ class MainActivity : AppCompatActivity() {
         binding?.apply {
             msSideBar.isChecked = config.launchSideBarAtBoot
             msSideBar.setOnCheckedChangeListener { _, isChecked ->
-                config.launchSideBarAtBoot = isChecked
-                YAMFManagerProxy.updateConfig(gson.toJson(config))
+                ConfigStore.update { it.launchSideBarAtBoot = isChecked }
             }
 
             if (config.enableSidebar) {
@@ -167,8 +167,7 @@ class MainActivity : AppCompatActivity() {
             msEnableSideBar.setOnCheckedChangeListener { _, isChecked ->
                 innerClSidebar.visibility = if (isChecked) View.VISIBLE else View.GONE
 
-                config.enableSidebar = isChecked
-                YAMFManagerProxy.updateConfig(gson.toJson(config))
+                ConfigStore.update { it.enableSidebar = isChecked }
 
                 // The switch owns the service now. Before it only saved the
                 // value, so turning the sidebar off left the overlay running.
@@ -185,8 +184,7 @@ class MainActivity : AppCompatActivity() {
             sliderTransparency.addOnChangeListener { _, value, fromUser ->
                 if (!fromUser) return@addOnChangeListener
                 tvTransparencyValue.text = "${value.toInt()}"
-                config.sidebarTransparency = value.toInt()
-                YAMFManagerProxy.updateConfig(gson.toJson(config))
+                ConfigStore.update { it.sidebarTransparency = value.toInt() }
                 applySidebarConfigLive()
             }
 
@@ -195,8 +193,7 @@ class MainActivity : AppCompatActivity() {
             sliderSidebarWidth.addOnChangeListener { _, value, fromUser ->
                 if (!fromUser) return@addOnChangeListener
                 tvSidebarWidthValue.text = "${value.toInt()}"
-                config.sidebarWidth = value.toInt()
-                YAMFManagerProxy.updateConfig(gson.toJson(config))
+                ConfigStore.update { it.sidebarWidth = value.toInt() }
                 applySidebarConfigLive()
             }
         }

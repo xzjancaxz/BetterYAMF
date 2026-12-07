@@ -15,6 +15,7 @@ import androidx.preference.PreferenceManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
 import com.buildsession.betterYAMF.R
+import com.buildsession.betterYAMF.common.ConfigStore
 import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.databinding.ActivitySettingBinding
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
@@ -140,8 +141,7 @@ class SettingActivity : AppCompatActivity() {
                 override fun onStartTrackingTouch(slider: Slider) {}
                 override fun onStopTrackingTouch(slider: Slider) {
                     tvRoundedValue.text = "${slider.value.toInt()}"
-                    config.windowRoundedCorner = slider.value.toInt()
-                    YAMFManagerProxy.updateConfig(gson.toJson(config))
+                    ConfigStore.update { it.windowRoundedCorner = slider.value.toInt() }
                 }
             })
 
@@ -149,8 +149,7 @@ class SettingActivity : AppCompatActivity() {
                 override fun onStartTrackingTouch(slider: Slider) {}
                 override fun onStopTrackingTouch(slider: Slider) {
                     tvAnimationSpeedValue.text = if (slider.value == 5100f) getString(R.string.default_speed) else "${slider.value.toInt()}"
-                    config.animationSpeed = slider.value
-                    YAMFManagerProxy.updateConfig(gson.toJson(config))
+                    ConfigStore.update { it.animationSpeed = slider.value }
                 }
             })
         }
@@ -203,33 +202,36 @@ class SettingActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         binding?.apply {
-            config.reduceDPI = etReduceDPI.text.toString().toIntOrNull() ?: config.reduceDPI
-            config.flags = btnFlags.text.toString().toIntOrNull() ?: config.flags
-            config.surfaceView = when (btnSurface.text.toString()) {
-                "Surface View" -> 0
-                "Texture View" -> 1
-                else -> 0
+            // Apply the fields this screen owns onto the live config instead of
+            // writing a whole copy that may be older than someone else's edit.
+            ConfigStore.update { live ->
+                live.reduceDPI = etReduceDPI.text.toString().toIntOrNull() ?: live.reduceDPI
+                live.flags = btnFlags.text.toString().toIntOrNull() ?: live.flags
+                live.surfaceView = when (btnSurface.text.toString()) {
+                    "Surface View" -> 0
+                    "Texture View" -> 1
+                    else -> 0
+                }
+                live.windowfy = when (btnWindowsfy.text.toString()) {
+                    "Move Task" -> 0
+                    "Start Activity" -> 1
+                    "Hybrid" -> 2
+                    else -> 0
+                }
+                live.windowMode = if (Build.VERSION.SDK_INT >= API_37) 0 else live.windowMode
+                live.coloredController = sColoerd.isChecked
+                live.recentBackHome = sBackHome.isChecked
+                live.showImeInWindow = sShowIMEinWindow.isChecked
+                live.defaultWindowHeight = etSizeH.text.toString().toIntOrNull() ?: live.defaultWindowHeight
+                live.defaultWindowWidth = etSizeW.text.toString().toIntOrNull() ?: live.defaultWindowWidth
+                live.hookLauncher.hookRecents = sHookLauncherHookRecents.isChecked
+                live.hookLauncher.hookTaskbar = sHookLauncherHookTaskbar.isChecked
+                live.hookLauncher.hookPopup = sHookLauncherHookPopup.isChecked
+                live.hookLauncher.hookTransientTaskbar = sHookLauncherHookTransientTaskbar.isChecked
+                live.showForceShowIME = sForceShowIME.isChecked
+                live.forcePreventRelaunch = sForcePreventRelaunch.isChecked
             }
-            config.windowfy = when (btnWindowsfy.text.toString()) {
-                "Move Task" -> 0
-                "Start Activity" -> 1
-                "Hybrid" -> 2
-                else -> 0
-            }
-            config.windowMode = if (Build.VERSION.SDK_INT >= API_37) 0 else config.windowMode
-            config.coloredController = sColoerd.isChecked
-            config.recentBackHome = sBackHome.isChecked
-            config.showImeInWindow = sShowIMEinWindow.isChecked
-            config.defaultWindowHeight = etSizeH.text.toString().toIntOrNull() ?: config.defaultWindowHeight
-            config.defaultWindowWidth = etSizeW.text.toString().toIntOrNull() ?: config.defaultWindowWidth
-            config.hookLauncher.hookRecents = sHookLauncherHookRecents.isChecked
-            config.hookLauncher.hookTaskbar = sHookLauncherHookTaskbar.isChecked
-            config.hookLauncher.hookPopup = sHookLauncherHookPopup.isChecked
-            config.hookLauncher.hookTransientTaskbar = sHookLauncherHookTransientTaskbar.isChecked
-            config.showForceShowIME = sForceShowIME.isChecked
-            config.forcePreventRelaunch = sForcePreventRelaunch.isChecked
             preference.edit().putBoolean("useAppList", sUseAppList.isChecked).apply()
-            YAMFManagerProxy.updateConfig(gson.toJson(config))
         }
     }
 }

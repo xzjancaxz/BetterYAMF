@@ -32,6 +32,7 @@ import com.github.kyuubiran.ezxhelper.utils.runOnMainThread
 import com.juanarton.batterysense.batterymonitorservice.ServiceState
 import com.juanarton.batterysense.batterymonitorservice.setServiceState
 import com.buildsession.betterYAMF.R
+import com.buildsession.betterYAMF.common.ConfigStore
 import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.common.model.AppInfo
 import com.buildsession.betterYAMF.common.runMain
@@ -438,14 +439,12 @@ class SidebarMenuService() : LifecycleService() {
     private fun savePosition(onRight: Boolean) {
         val y = cardY()
 
-        if (isLandscape()) {
-            config.landscapeY = y
-        } else {
-            config.portraitY = y
+        // Only the position is written here. Saving a whole config snapshot
+        // would undo whatever was changed in the app meanwhile.
+        ConfigStore.update { live ->
+            if (isLandscape()) live.landscapeY = y else live.portraitY = y
+            live.sidebarOnRight = onRight
         }
-        config.sidebarOnRight = onRight
-
-        YAMFManagerProxy.updateConfig(gson.toJson(config))
     }
 
     private fun stopService() {
