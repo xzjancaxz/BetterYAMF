@@ -38,6 +38,13 @@ import com.buildsession.betterYAMF.common.model.Config as YAMFConfig
 
 class SidebarService : Service() {
 
+    companion object {
+        /* Sent while the sliders move so the bar changes without a restart. */
+        const val ACTION_APPLY_CONFIG = "com.buildsession.betterYAMF.action.APPLY_SIDEBAR_CONFIG"
+        const val EXTRA_WIDTH = "sidebarWidth"
+        const val EXTRA_TRANSPARENCY = "sidebarTransparency"
+    }
+
     lateinit var config: YAMFConfig
     private lateinit var binding: SidebarLayoutBinding
     private lateinit var params : WindowManager.LayoutParams
@@ -58,9 +65,30 @@ class SidebarService : Service() {
 
     private var colorString = "#FFFFFF"
 
-    override fun onBind(intent: Intent): IBinder? {
+    override fun onBind(intent: Intent?): IBinder? {
         return null
     }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_APPLY_CONFIG && this::binding.isInitialized) {
+            config.sidebarWidth = intent.getIntExtra(EXTRA_WIDTH, config.sidebarWidth)
+            config.sidebarTransparency =
+                intent.getIntExtra(EXTRA_TRANSPARENCY, config.sidebarTransparency)
+
+            colorString = sidebarColor(config.sidebarTransparency)
+            binding.cvSideBar.setCardBackgroundColor(colorString.toColorInt())
+            applyBarWidth()
+        }
+        return START_STICKY
+    }
+
+    private fun sidebarColor(transparency: Int): String =
+        if (transparency == 100) {
+            "#AAAAAA"
+        } else {
+            val alpha = (transparency * 255 / 100)
+            "#${String.format("%02X", alpha)}AAAAAA"
+        }
 
     override fun onCreate() {
         super.onCreate()
@@ -93,7 +121,12 @@ class SidebarService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         windowManager.addView(binding.root, params)
 
-        params.x = if (config.sidebarPosition) 100000 else -100000
+        params.x = if (SidebarGeometry.isMirrored(
+                SidebarGeometry.savedX(config, false),
+                binding.root.width,
+                resources.displayMetrics.widthPixels
+            )
+        ) 100000 else -100000
 
         val displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
         val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
@@ -110,15 +143,11 @@ class SidebarService : Service() {
             else -> 0
         }
 
-        colorString = if (config.sidebarTransparency == 100) {
-            "#AAAAAA"
-        } else {
-            val alpha = (config.sidebarTransparency * 255 / 100)
-            val alphaHex = String.format("%02X", alpha)
-            "#${alphaHex}AAAAAA"
-        }
+        colorString = sidebarColor(config.sidebarTransparency)
 
         handleSidebar()
+
+        applyBarWidth()
 
         setServiceState(this, ServiceState.STARTED)
 //        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -162,11 +191,12 @@ class SidebarService : Service() {
 
         binding.rootSidebar.post {
             binding.cvSideBar.setCardBackgroundColor(colorString.toColorInt())
-            if (config.sidebarPosition) {
-                binding.rootSidebar.scaleX = -1f
-            } else {
-                binding.rootSidebar.scaleX = 1f
-            }
+            val mirrored = SidebarGeometry.isMirrored(
+                SidebarGeometry.savedX(config, false),
+                binding.rootSidebar.width,
+                resources.displayMetrics.widthPixels
+            )
+            binding.rootSidebar.scaleX = if (mirrored) -1f else 1f
         }
 
         binding.root.addOnLayoutChangeListener {  _, _, _, _, _, _, _, _, _ ->
@@ -193,6 +223,20 @@ class SidebarService : Service() {
                 orientation = newOrientation
             }
         }
+    }
+
+    /**
+     * The bar and its touch target grow together, otherwise a wide bar would
+     * still be grabbed through the old narrow mask.
+     */
+    private fun applyBarWidth() {
+        val density = resources.displayMetrics.density
+        val barWidth = (config.sidebarWidth * density).toInt().coerceAtLeast(1)
+        val maskWidth = barWidth + (16 * density).toInt()
+
+        binding.cvSideBar.layoutParams = binding.cvSideBar.layoutParams.apply { width = barWidth }
+        binding.clickMask.layoutParams = binding.clickMask.layoutParams.apply { width = maskWidth }
+        binding.root.requestLayout()
     }
 
     private fun openApp(event: MotionEvent): Boolean {

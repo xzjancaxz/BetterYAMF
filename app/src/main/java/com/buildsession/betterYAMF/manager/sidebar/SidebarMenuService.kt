@@ -115,7 +115,12 @@ class SidebarMenuService() : LifecycleService() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         windowManager.addView(binding.root, params)
 
-        params.x = if (config.sidebarPosition) 100000 else -100000
+        params.x = if (SidebarGeometry.isMirrored(
+                SidebarGeometry.savedX(config, false),
+                binding.root.width,
+                resources.displayMetrics.widthPixels
+            )
+        ) 100000 else -100000
 
         val displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
         val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
@@ -168,7 +173,12 @@ class SidebarMenuService() : LifecycleService() {
         }
 
         binding.cvSideBarMenu.post {
-            if (config.sidebarPosition) {
+            val mirrored = SidebarGeometry.isMirrored(
+                SidebarGeometry.savedX(config, false),
+                binding.root.width,
+                resources.displayMetrics.widthPixels
+            )
+            if (mirrored) {
                 binding.root.layoutDirection = View.LAYOUT_DIRECTION_RTL
                 binding.rvSideBarMenu.layoutDirection = View.LAYOUT_DIRECTION_LTR
             }

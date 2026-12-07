@@ -33,14 +33,21 @@ data class Config(
     var defaultWindowHeight: Int = 380,
     var hookLauncher: HookLauncher = HookLauncher(),
     var showForceShowIME: Boolean = false,
+    /*
+     * Int.MIN_VALUE means the sidebar was never placed by the user, so it
+     * falls back to the right edge of the display.
+     */
+    var portraitX: Int = Int.MIN_VALUE,
+    var landscapeX: Int = Int.MIN_VALUE,
     var portraitY: Int = 0,
     var landscapeY: Int = 0,
     var favApps: MutableList<FavApps> = mutableListOf(),
     var launchSideBarAtBoot: Boolean = false,
     var enableSidebar: Boolean = true,
     var sidebarTransparency: Int = 80,
+    /* Width of the sidebar bar, in dp. */
+    var sidebarWidth: Int = 4,
     var windowRoundedCorner: Int = 20,
-    var sidebarPosition: Boolean = false,
     var animationSpeed: Float = 5100f,
     var forcePreventRelaunch: Boolean = false
 ) {

@@ -4,8 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
@@ -20,7 +18,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.slider.Slider
 import com.buildsession.betterYAMF.BuildConfig
 import com.buildsession.betterYAMF.R
 import com.buildsession.betterYAMF.common.getAttr
@@ -36,10 +33,6 @@ import com.buildsession.betterYAMF.manager.sidebar.SidebarService
 import com.buildsession.betterYAMF.manager.ui.setting.SettingActivity
 import com.buildsession.betterYAMF.manager.utils.TipUtil
 import com.buildsession.betterYAMF.xposed.IOpenCountListener
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
@@ -157,25 +150,10 @@ class MainActivity : AppCompatActivity() {
         binding?.tvBuildType?.text = BuildConfig.BUILD_TYPE
 
         binding?.apply {
-            btLaunchSideBar.setOnClickListener {
-                launchSidebar(Action.START.name)
-            }
-
             msSideBar.isChecked = config.launchSideBarAtBoot
             msSideBar.setOnCheckedChangeListener { _, isChecked ->
                 config.launchSideBarAtBoot = isChecked
                 YAMFManagerProxy.updateConfig(gson.toJson(config))
-            }
-
-            msSideBarPosition.isChecked = config.sidebarPosition
-            msSideBarPosition.setOnCheckedChangeListener { _, isChecked ->
-                config.sidebarPosition = isChecked
-                YAMFManagerProxy.updateConfig(gson.toJson(config))
-                CoroutineScope(Dispatchers.IO).launch {
-                    launchSidebar(Action.STOP.name)
-                    delay(1000)
-                    launchSidebar(Action.START.name)
-                }
             }
 
             if (config.enableSidebar) {
@@ -187,34 +165,51 @@ class MainActivity : AppCompatActivity() {
             msEnableSideBar.isChecked = config.enableSidebar
 
             msEnableSideBar.setOnCheckedChangeListener { _, isChecked ->
-                if (isChecked) {
-                    innerClSidebar.visibility = View.VISIBLE
-                } else {
-                    innerClSidebar.visibility = View.GONE
-                }
+                innerClSidebar.visibility = if (isChecked) View.VISIBLE else View.GONE
 
                 config.enableSidebar = isChecked
                 YAMFManagerProxy.updateConfig(gson.toJson(config))
+
+                // The switch owns the service now. Before it only saved the
+                // value, so turning the sidebar off left the overlay running.
+                if (isChecked) {
+                    launchSidebar(Action.START.name)
+                } else {
+                    stopService(Intent(this@MainActivity, SidebarService::class.java))
+                    stopService(Intent(this@MainActivity, SidebarMenuService::class.java))
+                }
             }
 
-            sliderTransparency.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-                override fun onStartTrackingTouch(slider: Slider) {}
+            sliderTransparency.value = config.sidebarTransparency.toFloat()
+            tvTransparencyValue.text = "${config.sidebarTransparency}"
+            sliderTransparency.addOnChangeListener { _, value, fromUser ->
+                if (!fromUser) return@addOnChangeListener
+                tvTransparencyValue.text = "${value.toInt()}"
+                config.sidebarTransparency = value.toInt()
+                YAMFManagerProxy.updateConfig(gson.toJson(config))
+                applySidebarConfigLive()
+            }
 
-                override fun onStopTrackingTouch(slider: Slider) {
-                    tvTransparencyValue.text = "${slider.value.toInt()}"
-                    config.sidebarTransparency = slider.value.toInt()
-                    YAMFManagerProxy.updateConfig(gson.toJson(config))
-                    launchSidebar(Action.STOP.name)
-
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        try {
-                            launchSidebar(Action.START.name)
-                        } catch (e: Exception) {
-                        }
-                    }, 500)
-                }
-            })
+            sliderSidebarWidth.value = config.sidebarWidth.toFloat()
+            tvSidebarWidthValue.text = "${config.sidebarWidth}"
+            sliderSidebarWidth.addOnChangeListener { _, value, fromUser ->
+                if (!fromUser) return@addOnChangeListener
+                tvSidebarWidthValue.text = "${value.toInt()}"
+                config.sidebarWidth = value.toInt()
+                YAMFManagerProxy.updateConfig(gson.toJson(config))
+                applySidebarConfigLive()
+            }
         }
+    }
+
+    /** Pushes the new slider values to the running bar instead of restarting it. */
+    private fun applySidebarConfigLive() {
+        if (!config.enableSidebar) return
+        val intent = Intent(this, SidebarService::class.java)
+            .setAction(SidebarService.ACTION_APPLY_CONFIG)
+            .putExtra(SidebarService.EXTRA_WIDTH, config.sidebarWidth)
+            .putExtra(SidebarService.EXTRA_TRANSPARENCY, config.sidebarTransparency)
+        runCatching { startService(intent) }
     }
 
     private fun launchSidebar(action: String) {
