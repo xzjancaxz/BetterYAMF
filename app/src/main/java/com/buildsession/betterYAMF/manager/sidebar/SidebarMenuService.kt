@@ -375,7 +375,6 @@ class SidebarMenuService() : LifecycleService() {
         card.translationX = (targetX - card.left).toFloat()
         card.translationY = (targetY - card.top).toFloat()
 
-        Log.d("YAMFMenu", "place target=${targetX},${targetY} card=${card.width}x${card.height} left=${card.left} top=${card.top}")
     }
 
     /** Absolute position of the card on screen. */
@@ -437,7 +436,6 @@ class SidebarMenuService() : LifecycleService() {
             config.portraitY = y
         }
 
-        Log.d("YAMFMenu", "save $x,$y")
         YAMFManagerProxy.updateConfig(gson.toJson(config))
     }
 
