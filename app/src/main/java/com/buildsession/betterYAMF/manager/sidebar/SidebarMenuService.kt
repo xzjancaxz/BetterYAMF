@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
@@ -74,6 +75,8 @@ class SidebarMenuService() : LifecycleService() {
     private var orientation = 0
     private var isShown = false
     private var cardBgColor: ColorStateList = ColorStateList.valueOf(Color.WHITE)
+    private var openedAt = 0L
+
     private var colorString = "#FFFFFF"
 
     private val _showApp: MutableLiveData<List<AppInfo>> = MutableLiveData()
@@ -132,6 +135,7 @@ class SidebarMenuService() : LifecycleService() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         windowManager.addView(binding.root, params)
 
+        openedAt = SystemClock.uptimeMillis()
         orientation = if (isLandscape()) 1 else 0
 
         cardBgColor = binding.cvSideBarMenu.cardBackgroundColor
@@ -185,7 +189,9 @@ class SidebarMenuService() : LifecycleService() {
         }
 
         binding.root.setOnClickListener {
-            hideMenu()
+            // The touch that opened the menu can still arrive at the brand new
+            // full screen window and close it straight away. Ignore it.
+            if (SystemClock.uptimeMillis() - openedAt > 300) hideMenu()
         }
 
         binding.ibAppList.setOnClickListener {
