@@ -155,6 +155,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
             val onLeft = dropCorner == 1 || dropCorner == 3
             val onBottom = dropCorner >= 2
+            log(TAG, "zone corner=$dropCorner rect=$mDropZoneRect")
             mDropZoneRect.set(
                 if (onLeft) 0 else mScreenWidth - zoneSize,
                 if (onBottom) mScreenHeight - zoneSize else 0,
@@ -195,6 +196,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     app.registerReceiver(object : android.content.BroadcastReceiver() {
                         override fun onReceive(ctx: android.content.Context, i: Intent) {
                             dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
+                            log(TAG, "gesture config corner=$dropCorner")
                             gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
                             gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
                         }
