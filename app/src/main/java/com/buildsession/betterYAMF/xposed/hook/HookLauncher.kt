@@ -186,25 +186,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val tisClass = loadClassOrNull("com.android.quickstep.TouchInteractionService")
         if (tisClass != null) {
             nativeAvailable = nativeTransition.install(lpparam.classLoader)
-            // The launcher class the config receiver used to hang from does not
-            // exist on this ROM, so the gesture service registers its own copy.
-            // That is what keeps the freeform corner in sync without a reboot.
-            findMethod(tisClass) { name == "onCreate" }.hookAfter {
-                if (!gestureConfigRegistered) {
-                    gestureConfigRegistered = true
-                    val app = (it.thisObject as android.app.Service).application
-                    app.registerReceiver(object : android.content.BroadcastReceiver() {
-                        override fun onReceive(ctx: android.content.Context, i: Intent) {
-                            dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
-                            log(TAG, "gesture config corner=$dropCorner")
-                            gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
-                            gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
-                        }
-                    }, android.content.IntentFilter(ACTION_RECEIVE_LAUNCHER_CONFIG))
-                    app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
-                        `package` = "android"
-                        putExtra("sender", app.packageName)
-                    })
+
                 }
             }
             // Android 17 moved input dispatch out of TouchInteractionService.
@@ -213,6 +195,27 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val event = param.args[0] as? MotionEvent ?: return
                     val action = event.actionMasked
+
+                    // TouchInteractionService has no onCreate to hook on this
+                    // ROM, so the settings receiver is set up on first input.
+                    if (!gestureConfigRegistered) {
+                        gestureConfigRegistered = true
+                        runCatching {
+                            val app = AndroidAppHelper.currentApplication()
+                            app.registerReceiver(object : android.content.BroadcastReceiver() {
+                                override fun onReceive(ctx: android.content.Context, i: Intent) {
+                                    dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
+                                    gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
+                                    gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
+                                    log(TAG, "gesture config corner=$dropCorner")
+                                }
+                            }, android.content.IntentFilter(ACTION_RECEIVE_LAUNCHER_CONFIG))
+                            app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
+                                `package` = "android"
+                                putExtra("sender", app.packageName)
+                            })
+                        }
+                    }
                     if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE &&
                         action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL &&
                         action != MotionEvent.ACTION_POINTER_DOWN) return
