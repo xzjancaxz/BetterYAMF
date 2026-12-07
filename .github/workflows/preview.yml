@@ -35,7 +35,25 @@ jobs:
         run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
 
       - name: Build debug APK
-        run: ./gradlew --no-daemon assembleDebug
+        id: build
+        continue-on-error: true
+        run: ./gradlew --no-daemon assembleDebug 2>&1 | tee build.log
+
+      - name: Publish the build log when it fails
+        if: steps.build.outcome == 'failure'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: preview-log
+          name: Build log
+          prerelease: true
+          body: "Compiler output for the failed preview build."
+          files: build.log
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fail the job if the build failed
+        if: steps.build.outcome == 'failure'
+        run: exit 1
 
       - name: Publish preview APK
         uses: softprops/action-gh-release@v2
