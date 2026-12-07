@@ -204,10 +204,12 @@ class SidebarService : Service() {
         val viewHeight = binding.root.height
 
         val savedX = SidebarGeometry.savedX(config, landscape)
+        Log.d("YAMFSidebar", "place savedX=$savedX view=${viewWidth}x$viewHeight")
         val maxX = (metrics.widthPixels - viewWidth).coerceAtLeast(0)
         params.x = if (savedX == SidebarGeometry.UNSET) maxX else savedX.coerceIn(0, maxX)
         params.y = SidebarGeometry.clampY(configY(landscape), viewHeight, metrics.heightPixels)
 
+        Log.d("YAMFSidebar", "place -> x=${params.x} y=${params.y} maxX=$maxX")
         runCatching { windowManager.updateViewLayout(binding.root, params) }
         applyMirror()
     }
