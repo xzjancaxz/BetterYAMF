@@ -61,16 +61,26 @@
                         app:layout_constraintStart_toStartOf="parent"
                         app:layout_constraintTop_toBottomOf="@+id/iv_extra_tool">
 
+                        <View
+                            android:id="@+id/dragHandle"
+                            android:layout_width="28dp"
+                            android:layout_height="3dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/sidebar_handle"
+                            app:layout_constraintEnd_toEndOf="parent"
+                            app:layout_constraintStart_toStartOf="parent"
+                            app:layout_constraintTop_toTopOf="parent" />
+
                         <ImageView
                             android:id="@+id/iv_extra_tool"
                             android:layout_width="35dp"
                             android:layout_height="35dp"
-                            android:layout_marginTop="8dp"
+                            android:layout_marginTop="4dp"
                             android:background="@android:color/transparent"
                             android:src="@drawable/three_dot_horiz"
                             app:layout_constraintEnd_toEndOf="parent"
                             app:layout_constraintStart_toStartOf="parent"
-                            app:layout_constraintTop_toTopOf="parent" />
+                            app:layout_constraintTop_toBottomOf="@+id/dragHandle" />
 
                         <androidx.recyclerview.widget.RecyclerView
                             android:id="@+id/rvSideBarMenu"

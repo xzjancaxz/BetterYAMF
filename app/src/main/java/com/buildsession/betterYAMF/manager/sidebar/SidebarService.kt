@@ -44,22 +44,12 @@ class SidebarService : Service() {
     private lateinit var windowManager: WindowManager
     private var isServiceRunning = false
 
-    private var initialX: Int = 0
-    private var initialY: Int = 0
-    private var initialTouchX: Float = 0.toFloat()
-    private var initialTouchY: Float = 0.toFloat()
-    private var movable = false
-    private var swipeX = 0
-    private var dragging = false
-    private var dragFromHandle = false
 
     var userId = 0
     private var orientation = 0
     private var isShown = false
 
     private var colorString = "#FFFFFF"
-
-    private val TAG = "YAMFSidebar"
 
     override fun onBind(intent: Intent?): IBinder? {
         return null
@@ -160,43 +150,13 @@ class SidebarService : Service() {
     }
 
     private fun handleSidebar() {
-        binding.clickMask.setOnTouchListener { v, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    dragging = false
-                    // Only the handle on top moves the bar. The rest of it is a
-                    // button, so touching it never shifts the window by accident.
-                    dragFromHandle = event.y <= handleZonePx()
-                    Log.d(TAG, "down y=${event.y.toInt()} zone=${handleZonePx().toInt()} drag=$dragFromHandle params=${params.x},${params.y}")
-                    storeTouchs(event)
-                    if (dragFromHandle) movable = true
-                    true
-                }
-
-                MotionEvent.ACTION_MOVE -> {
-                    if (dragFromHandle && movable) {
-                        moveSidebar(event)
-                        dragging = true
-                    }
-                    true
-                }
-
-                MotionEvent.ACTION_UP -> {
-                    if (!dragging) openApp(event)
-                    dragging = false
-                    dragFromHandle = false
-                    v.performClick()
-                    true
-                }
-
-                MotionEvent.ACTION_CANCEL -> {
-                    dragging = false
-                    dragFromHandle = false
-                    true
-                }
-
-                else -> false
-            }
+        // The bar is just a button now. Moving the sidebar is done from the
+        // handle inside the menu, so a tap here only opens it.
+        binding.clickMask.setOnClickListener {
+            vibratePhone(this)
+            startService(Intent(this, SidebarMenuService::class.java))
+            stopService()
+            isShown = false
         }
 
         binding.rootSidebar.post {
@@ -248,7 +208,6 @@ class SidebarService : Service() {
         params.x = if (savedX == SidebarGeometry.UNSET) maxX else savedX.coerceIn(0, maxX)
         params.y = SidebarGeometry.clampY(configY(landscape), viewHeight, metrics.heightPixels)
 
-        Log.d(TAG, "stored x=${params.x} y=${params.y} view=${viewWidth}x${viewHeight} confX=$savedX confY=${configY(landscape)}")
         runCatching { windowManager.updateViewLayout(binding.root, params) }
         applyMirror()
     }
@@ -260,58 +219,6 @@ class SidebarService : Service() {
             resources.displayMetrics.widthPixels
         )
         binding.rootSidebar.scaleX = if (mirrored) -1f else 1f
-    }
-
-    /** Top strip of the bar that works as a drag handle. */
-    private fun handleZonePx(): Float = 28 * resources.displayMetrics.density
-
-    private fun openApp(event: MotionEvent): Boolean {
-        movable = false
-        vibratePhone(this)
-        startService(Intent(this, SidebarMenuService::class.java))
-        stopService()
-        isShown = false
-        swipeX = 0
-        return true
-    }
-
-    private fun moveSidebar(event: MotionEvent): Boolean {
-        swipeX = event.rawX.toInt()
-        val metrics = resources.displayMetrics
-        val maxX = (metrics.widthPixels - binding.root.width).coerceAtLeast(0)
-
-        params.x = (initialX + (event.rawX - initialTouchX).toInt()).coerceIn(0, maxX)
-        params.y = SidebarGeometry.clampY(
-            initialY + (event.rawY - initialTouchY).toInt(),
-            binding.root.height,
-            metrics.heightPixels
-        )
-
-        Log.d(TAG, "move x=${params.x} y=${params.y} movable=$movable")
-        if (movable) {
-            windowManager.updateViewLayout(binding.root, params)
-
-            if (isLandscape()) {
-                config.landscapeX = params.x
-                config.landscapeY = params.y
-            } else {
-                config.portraitX = params.x
-                config.portraitY = params.y
-            }
-
-            applyMirror()
-            YAMFManagerProxy.updateConfig(gson.toJson(config))
-        }
-        return true
-    }
-
-
-    private fun storeTouchs(event: MotionEvent): Boolean {
-        initialX = params.x
-        initialY = params.y
-        initialTouchX = (event.rawX)
-        initialTouchY = (event.rawY)
-        return true
     }
 
     private fun createNotification(): Notification {

@@ -1,6 +1,7 @@
 package com.buildsession.betterYAMF.manager.sidebar
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.content.res.Resources
 import android.graphics.Color
@@ -11,6 +12,7 @@ import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
@@ -128,33 +130,17 @@ class SidebarMenuService() : LifecycleService() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         windowManager.addView(binding.root, params)
 
-        params.x = if (SidebarGeometry.isMirrored(
-                SidebarGeometry.savedX(config, false),
-                binding.root.width,
-                resources.displayMetrics.widthPixels
-            )
-        ) 100000 else -100000
-
-        val displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
-        val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
-        val rotation = display?.rotation ?: Surface.ROTATION_0
-        params.y = when (rotation) {
-            Surface.ROTATION_0, Surface.ROTATION_180 -> {
-                orientation = 0
-                config.portraitY
-            }
-            Surface.ROTATION_90, Surface.ROTATION_270 -> {
-                orientation = 1
-                config.landscapeY
-            }
-            else -> 0
-        }
+        orientation = if (isLandscape()) 1 else 0
 
         cardBgColor = binding.cvSideBarMenu.cardBackgroundColor
 
-        // The menu reuses the bar's Y, which can leave the card hanging off the
-        // bottom of the display. Pull it back once the card has a height.
-        binding.root.post { clampMenuPosition() }
+        // The window fills the screen so a tap outside closes the menu; the
+        // card itself is placed with a translation, which is also what the
+        // drag handle moves.
+        binding.root.post {
+            applyStoredPosition()
+            handleSidebarDrag()
+        }
 
         showApp.observe(this) { sidebarApp ->
             val receivedApps = mutableListOf<AppInfo>()
@@ -189,17 +175,6 @@ class SidebarMenuService() : LifecycleService() {
             hideMenu()
         }
 
-        binding.cvSideBarMenu.post {
-            val mirrored = SidebarGeometry.isMirrored(
-                SidebarGeometry.savedX(config, false),
-                binding.root.width,
-                resources.displayMetrics.widthPixels
-            )
-            if (mirrored) {
-                binding.root.layoutDirection = View.LAYOUT_DIRECTION_RTL
-                binding.rvSideBarMenu.layoutDirection = View.LAYOUT_DIRECTION_LTR
-            }
-        }
 
         binding.ivExtraTool.setOnClickListener {
             animateAlpha(binding.cvExtraTool, 0f, 1f)
@@ -241,19 +216,11 @@ class SidebarMenuService() : LifecycleService() {
 
             when (rotation) {
                 Surface.ROTATION_0, Surface.ROTATION_180 -> {
-                    params.y = SidebarGeometry.clampY(
-                        config.portraitY, binding.llSidebarMenu.height,
-                        resources.displayMetrics.heightPixels
-                    )
-                    windowManager.updateViewLayout(binding.root, params)
+                    applyStoredPosition()
                     newOrientation = 0
                 }
                 Surface.ROTATION_90, Surface.ROTATION_270 -> {
-                    params.y = SidebarGeometry.clampY(
-                        config.landscapeY, binding.llSidebarMenu.height,
-                        resources.displayMetrics.heightPixels
-                    )
-                    windowManager.updateViewLayout(binding.root, params)
+                    applyStoredPosition()
                     newOrientation = 1
                 }
             }
@@ -371,17 +338,88 @@ class SidebarMenuService() : LifecycleService() {
         }
     }
 
-    private fun clampMenuPosition() {
-        val screenHeight = resources.displayMetrics.heightPixels
-        val clamped = SidebarGeometry.clampY(
-            params.y,
-            binding.llSidebarMenu.height,
-            screenHeight
-        )
-        if (clamped != params.y) {
-            params.y = clamped
-            runCatching { windowManager.updateViewLayout(binding.root, params) }
+    private fun isLandscape(): Boolean =
+        resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    private fun configX(landscape: Boolean): Int =
+        if (landscape) config.landscapeX else config.portraitX
+
+    private fun configY(landscape: Boolean): Int =
+        if (landscape) config.landscapeY else config.portraitY
+
+    /**
+     * Places the card where the user left it, or against the right edge the
+     * first time. The bar reads the same offsets, so the two stay together.
+     */
+    private fun applyStoredPosition() {
+        val landscape = isLandscape()
+        val metrics = resources.displayMetrics
+        val cardWidth = binding.llSidebarMenu.width
+        val cardHeight = binding.llSidebarMenu.height
+
+        val savedX = configX(landscape)
+        val maxX = (metrics.widthPixels - cardWidth).coerceAtLeast(0)
+        val maxY = (metrics.heightPixels - cardHeight).coerceAtLeast(0)
+
+        binding.llSidebarMenu.translationX =
+            if (savedX == SidebarGeometry.UNSET) maxX.toFloat()
+            else savedX.coerceIn(0, maxX).toFloat()
+        binding.llSidebarMenu.translationY =
+            configY(landscape).coerceIn(0, maxY).toFloat()
+    }
+
+    /** Dragging the handle moves the card and remembers the position. */
+    private fun handleSidebarDrag() {
+        val handle = binding.dragHandle
+        val card = binding.llSidebarMenu
+        val metrics = resources.displayMetrics
+
+        var downX = 0f
+        var downY = 0f
+        var startX = 0f
+        var startY = 0f
+
+        handle.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startX = card.translationX
+                    startY = card.translationY
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val maxX = (metrics.widthPixels - card.width).coerceAtLeast(0).toFloat()
+                    val maxY = (metrics.heightPixels - card.height).coerceAtLeast(0).toFloat()
+                    card.translationX = (startX + (event.rawX - downX)).coerceIn(0f, maxX)
+                    card.translationY = (startY + (event.rawY - downY)).coerceIn(0f, maxY)
+                    true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    savePosition()
+                    true
+                }
+
+                else -> false
+            }
         }
+    }
+
+    private fun savePosition() {
+        val x = binding.llSidebarMenu.translationX.toInt()
+        val y = binding.llSidebarMenu.translationY.toInt()
+
+        if (isLandscape()) {
+            config.landscapeX = x
+            config.landscapeY = y
+        } else {
+            config.portraitX = x
+            config.portraitY = y
+        }
+
+        YAMFManagerProxy.updateConfig(gson.toJson(config))
     }
 
     private fun stopService() {
