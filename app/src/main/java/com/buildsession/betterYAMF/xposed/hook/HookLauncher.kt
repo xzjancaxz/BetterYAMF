@@ -527,42 +527,9 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private var proxyClass: Any? = null
 
     private fun hookPopup(lpparam: XC_LoadPackage.LoadPackageParam) {
-        // Diagnostic first: the launcher is R8 optimised, so the real field and
-        // class names are only known at runtime. Dump the popup tree once and
-        // decide from the log what can be hooked.
-        loadClassOrNull("com.android.launcher3.popup.ArrowPopup")?.let { arrowPopup ->
-            XposedBridge.hookAllMethods(arrowPopup, "onVisibilityAggregated", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (param.args.firstOrNull() != true) return
-                    val popup = param.thisObject as? View ?: return
-                    log(TAG, "popup class=${popup.javaClass.name} parent=${popup.parent?.javaClass?.name}")
-                    dumpFields(popup, "popup")
-                    (popup.parent as? ViewGroup)?.let { group ->
-                        for (i in 0 until group.childCount) {
-                            val child = group.getChildAt(i) ?: continue
-                            log(TAG, "child[$i]=${child.javaClass.name}")
-                            dumpFields(child, "child[$i]")
-                        }
-                    }
-                }
-            })
-        }
-    }
-
-    private fun dumpFields(target: Any, label: String) {
-        runCatching {
-            var cls: Class<*>? = target.javaClass
-            while (cls != null && cls != Any::class.java) {
-                for (field in cls.declaredFields) {
-                    field.isAccessible = true
-                    val value = runCatching { field.get(target) }.getOrNull() ?: continue
-                    if (value is android.content.ComponentName || value is String) {
-                        log(TAG, "  $label.${field.name}=$value")
-                    }
-                }
-                cls = cls.superclass
-            }
-        }
+        // Adding a "freeform" entry to the launcher popup needs a subclass of
+        // its SystemShortcut, and this launcher ships R8 optimised. Left out on
+        // purpose: the app list already opens any app in a window.
     }
 
     private fun hookTransientTaskbar(lpparam: XC_LoadPackage.LoadPackageParam) {
