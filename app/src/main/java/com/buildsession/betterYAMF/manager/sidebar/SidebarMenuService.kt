@@ -351,26 +351,31 @@ class SidebarMenuService() : LifecycleService() {
 
     /**
      * Places the card where the user left it, or against the right edge the
-     * first time. The bar reads the same offsets, so the two stay together.
+     * first time. The offset is applied as a translation from wherever the
+     * layout put the card, so it does not depend on the constraints.
      */
     private fun applyStoredPosition() {
         val landscape = isLandscape()
         val metrics = resources.displayMetrics
-        val cardWidth = binding.llSidebarMenu.width
-        val cardHeight = binding.llSidebarMenu.height
+        val card = binding.llSidebarMenu
 
         val savedX = configX(landscape)
-        val maxX = (metrics.widthPixels - cardWidth).coerceAtLeast(0)
-        val maxY = (metrics.heightPixels - cardHeight).coerceAtLeast(0)
+        val maxX = (metrics.widthPixels - card.width).coerceAtLeast(0)
+        val maxY = (metrics.heightPixels - card.height).coerceAtLeast(0)
 
-        binding.llSidebarMenu.translationX =
-            if (savedX == SidebarGeometry.UNSET) maxX.toFloat()
-            else savedX.coerceIn(0, maxX).toFloat()
-        binding.llSidebarMenu.translationY =
-            configY(landscape).coerceIn(0, maxY).toFloat()
+        val targetX = if (savedX == SidebarGeometry.UNSET) maxX else savedX.coerceIn(0, maxX)
+        val targetY = configY(landscape).coerceIn(0, maxY)
 
-        Log.d("YAMFMenu", "place card=${cardWidth}x$cardHeight tx=${binding.llSidebarMenu.translationX} ty=${binding.llSidebarMenu.translationY} conf=$savedX,${configY(landscape)} rootH=${binding.root.height} top=${binding.llSidebarMenu.top}")
+        card.translationX = (targetX - card.left).toFloat()
+        card.translationY = (targetY - card.top).toFloat()
+
+        Log.d("YAMFMenu", "place target=${targetX},${targetY} card=${card.width}x${card.height} left=${card.left} top=${card.top}")
     }
+
+    /** Absolute position of the card on screen. */
+    private fun cardX(): Int = binding.llSidebarMenu.left + binding.llSidebarMenu.translationX.toInt()
+
+    private fun cardY(): Int = binding.llSidebarMenu.top + binding.llSidebarMenu.translationY.toInt()
 
     /** Dragging the handle moves the card and remembers the position. */
     private fun handleSidebarDrag() {
@@ -397,10 +402,10 @@ class SidebarMenuService() : LifecycleService() {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val maxX = (metrics.widthPixels - card.width).coerceAtLeast(0).toFloat()
-                    val maxY = (metrics.heightPixels - card.height).coerceAtLeast(0).toFloat()
-                    card.translationX = (startX + (event.rawX - downX)).coerceIn(0f, maxX)
-                    card.translationY = (startY + (event.rawY - downY)).coerceIn(0f, maxY)
+                    val maxTx = (metrics.widthPixels - card.width - card.left).toFloat()
+                    val maxTy = (metrics.heightPixels - card.height - card.top).toFloat()
+                    card.translationX = (startX + (event.rawX - downX)).coerceIn(-card.left.toFloat(), maxTx)
+                    card.translationY = (startY + (event.rawY - downY)).coerceIn(-card.top.toFloat(), maxTy)
                     true
                 }
 
@@ -415,8 +420,8 @@ class SidebarMenuService() : LifecycleService() {
     }
 
     private fun savePosition() {
-        val x = binding.llSidebarMenu.translationX.toInt()
-        val y = binding.llSidebarMenu.translationY.toInt()
+        val x = cardX()
+        val y = cardY()
 
         if (isLandscape()) {
             config.landscapeX = x
@@ -426,6 +431,7 @@ class SidebarMenuService() : LifecycleService() {
             config.portraitY = y
         }
 
+        Log.d("YAMFMenu", "save $x,$y")
         YAMFManagerProxy.updateConfig(gson.toJson(config))
     }
 
