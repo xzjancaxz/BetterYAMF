@@ -382,6 +382,9 @@ class SidebarMenuService() : LifecycleService() {
         handle.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    // Without this the ScrollView around the card steals the
+                    // vertical movement and the drag turns into a scroll.
+                    handle.parent?.requestDisallowInterceptTouchEvent(true)
                     downX = event.rawX
                     downY = event.rawY
                     startX = card.translationX
