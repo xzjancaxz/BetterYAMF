@@ -56,7 +56,11 @@ jobs:
         run: exit 1
 
       - name: Stage the APK with a unique name
-        run: cp app/build/outputs/apk/debug/app-debug.apk "app-${{ github.run_number }}.apk"
+        run: |
+          find app/build/outputs -name '*.apk' -print
+          apk=$(find app/build/outputs -name '*.apk' | head -1)
+          test -n "$apk"
+          cp "$apk" "app-${{ github.run_number }}.apk"
 
       - name: Publish preview APK
         uses: softprops/action-gh-release@v2
