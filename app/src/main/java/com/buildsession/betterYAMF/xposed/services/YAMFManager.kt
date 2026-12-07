@@ -73,6 +73,12 @@ object YAMFManager : IYAMFManager.Stub() {
     const val SOURCE_POPUP = 3
     const val SOURCE_GESTURE = 4
 
+    private val LAUNCHER_PACKAGES = listOf(
+        "com.motorola.launcher3",
+        "com.android.launcher3",
+        "com.google.android.apps.nexuslauncher"
+    )
+
     val windowList = mutableListOf<Int>()
     private val activeWindows = mutableMapOf<Int, AppWindow>()
     val smoothFreeformTasks = mutableSetOf<Int>()
@@ -183,8 +189,7 @@ object YAMFManager : IYAMFManager.Stub() {
             createWindow(StartCmd(componentName = componentName, userId = userId))
         }
         systemContext.registerReceiver(ACTION_GET_LAUNCHER_CONFIG) { _, intent ->
-            ActivityManagerApis.broadcastIntent(Intent(HookLauncher.ACTION_RECEIVE_LAUNCHER_CONFIG).apply {
-                // log(TAG, "send config: ${config.hookLauncher}")
+            val payload = Intent(HookLauncher.ACTION_RECEIVE_LAUNCHER_CONFIG).apply {
                 putExtra(HookLauncher.EXTRA_HOOK_RECENT, config.hookLauncher.hookRecents)
                 putExtra(HookLauncher.EXTRA_WINDOW_WIDTH, config.defaultWindowWidth)
                 putExtra(HookLauncher.EXTRA_WINDOW_HEIGHT, config.defaultWindowHeight)
@@ -192,8 +197,17 @@ object YAMFManager : IYAMFManager.Stub() {
                 putExtra(HookLauncher.EXTRA_HOOK_POPUP, config.hookLauncher.hookPopup)
                 putExtra(HookLauncher.EXTRA_HOOK_TRANSIENT_TASKBAR, config.hookLauncher.hookTransientTaskbar)
                 putExtra(HookLauncher.EXTRA_DROP_CORNER, config.dropCorner)
-                `package` = intent.getStringExtra("sender")
-            }, 0)
+            }
+
+            // Reply to whoever asked, but also to the launchers: the app pulls a
+            // refresh after changing a setting and it used to answer only to
+            // itself, so the launcher kept the values from boot.
+            val targets = mutableListOf<String>()
+            intent.getStringExtra("sender")?.let(targets::add)
+            targets += LAUNCHER_PACKAGES
+            targets.distinct().forEach { pkg ->
+                ActivityManagerApis.broadcastIntent(Intent(payload).apply { `package` = pkg }, 0)
+            }
         }
 
         configFile.createNewFile()

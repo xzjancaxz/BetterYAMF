@@ -34,7 +34,7 @@ import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService
 import com.buildsession.betterYAMF.manager.sidebar.SidebarService
 import com.buildsession.betterYAMF.manager.ui.setting.SettingActivity
 import com.buildsession.betterYAMF.manager.utils.TipUtil
-import com.buildsession.betterYAMF.xposed.services.YAMFManager
+import com.buildsession.betterYAMF.xposed.hook.HookLauncher
 import com.buildsession.betterYAMF.xposed.IOpenCountListener
 
 class MainActivity : AppCompatActivity() {
@@ -203,14 +203,10 @@ class MainActivity : AppCompatActivity() {
                         menu.add(label).setOnMenuItemClickListener {
                             btnDropCorner.text = label
                             ConfigStore.update { it.dropCorner = index }
-                            // The launcher reads these values once per start, so
-                            // ask it to pull them again.
-                            sendBroadcast(
-                                Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
-                                    `package` = "android"
-                                    putExtra("sender", packageName)
-                                }
-                            )
+                            // Tell the launcher directly. Asking the system
+                            // service to relay it answered to this app instead,
+                            // so the launcher kept its boot values.
+                            notifyLauncher()
                             true
                         }
                     }
@@ -225,6 +221,23 @@ class MainActivity : AppCompatActivity() {
                 ConfigStore.update { it.sidebarWidth = value.toInt() }
                 applySidebarConfigLive()
             }
+        }
+    }
+
+    /** Pushes the current settings straight to the launcher process. */
+    private fun notifyLauncher() {
+        val live = ConfigStore.read()
+        val payload = Intent(HookLauncher.ACTION_RECEIVE_LAUNCHER_CONFIG).apply {
+            putExtra(HookLauncher.EXTRA_HOOK_RECENT, live.hookLauncher.hookRecents)
+            putExtra(HookLauncher.EXTRA_WINDOW_WIDTH, live.defaultWindowWidth)
+            putExtra(HookLauncher.EXTRA_WINDOW_HEIGHT, live.defaultWindowHeight)
+            putExtra(HookLauncher.EXTRA_HOOK_TASKBAR, live.hookLauncher.hookTaskbar)
+            putExtra(HookLauncher.EXTRA_HOOK_POPUP, live.hookLauncher.hookPopup)
+            putExtra(HookLauncher.EXTRA_HOOK_TRANSIENT_TASKBAR, live.hookLauncher.hookTransientTaskbar)
+            putExtra(HookLauncher.EXTRA_DROP_CORNER, live.dropCorner)
+        }
+        LAUNCHER_PACKAGES.forEach { pkg ->
+            runCatching { sendBroadcast(Intent(payload).apply { `package` = pkg }) }
         }
     }
 
@@ -246,6 +259,12 @@ class MainActivity : AppCompatActivity() {
             .putExtra(SidebarService.EXTRA_TRANSPARENCY, config.sidebarTransparency)
         runCatching { startService(intent) }
     }
+
+    private val LAUNCHER_PACKAGES = listOf(
+        "com.motorola.launcher3",
+        "com.android.launcher3",
+        "com.google.android.apps.nexuslauncher"
+    )
 
     private fun launchSidebar(action: String) {
         startService(Intent(this, SidebarService::class.java))
