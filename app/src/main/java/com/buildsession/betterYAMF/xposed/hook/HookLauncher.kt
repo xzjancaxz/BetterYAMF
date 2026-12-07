@@ -527,19 +527,40 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private var proxyClass: Any? = null
 
     private fun hookPopup(lpparam: XC_LoadPackage.LoadPackageParam) {
-        // log(TAG, "hooking popup ${lpparam.packageName}")
-        loadClass("com.android.launcher3.popup.ArrowPopup").apply {
-            findMethodOrNull { name == "onVisibilityAggregated" }?.hookAfter {
-                if (it.args[0] as Boolean) {
-                    val popup = it.thisObject as View
-                    val container = popup.parent as ViewGroup
-                    for (i in 0 until container.childCount) {
-                        val child = container.getChildAt(i)
-                        if (child::class.java.name.contains("SystemShortcut")) {
-                            // TODO
+        // Diagnostic first: the launcher is R8 optimised, so the real field and
+        // class names are only known at runtime. Dump the popup tree once and
+        // decide from the log what can be hooked.
+        loadClassOrNull("com.android.launcher3.popup.ArrowPopup")?.let { arrowPopup ->
+            XposedBridge.hookAllMethods(arrowPopup, "onVisibilityAggregated", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (param.args.firstOrNull() != true) return
+                    val popup = param.thisObject as? View ?: return
+                    log(TAG, "popup class=${popup.javaClass.name} parent=${popup.parent?.javaClass?.name}")
+                    dumpFields(popup, "popup")
+                    (popup.parent as? ViewGroup)?.let { group ->
+                        for (i in 0 until group.childCount) {
+                            val child = group.getChildAt(i) ?: continue
+                            log(TAG, "child[$i]=${child.javaClass.name}")
+                            dumpFields(child, "child[$i]")
                         }
                     }
                 }
+            })
+        }
+    }
+
+    private fun dumpFields(target: Any, label: String) {
+        runCatching {
+            var cls: Class<*>? = target.javaClass
+            while (cls != null && cls != Any::class.java) {
+                for (field in cls.declaredFields) {
+                    field.isAccessible = true
+                    val value = runCatching { field.get(target) }.getOrNull() ?: continue
+                    if (value is android.content.ComponentName || value is String) {
+                        log(TAG, "  $label.${field.name}=$value")
+                    }
+                }
+                cls = cls.superclass
             }
         }
     }
