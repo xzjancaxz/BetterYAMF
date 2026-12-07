@@ -77,7 +77,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     private var isRegistered = false
-    private var gestureConfigRegistered = false
+    private var configReceiverReady = false
     private var hooksInstalled = false
 
     private val mDropZoneRect = Rect()
@@ -155,7 +155,6 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
             val onLeft = dropCorner == 1 || dropCorner == 3
             val onBottom = dropCorner >= 2
-            log(TAG, "zone corner=$dropCorner rect=$mDropZoneRect")
             mDropZoneRect.set(
                 if (onLeft) 0 else mScreenWidth - zoneSize,
                 if (onBottom) mScreenHeight - zoneSize else 0,
@@ -170,24 +169,6 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
-    private fun setupConfigReceiver(app: android.app.Application) {
-        if (gestureConfigRegistered) return
-        gestureConfigRegistered = true
-        log(TAG, "registering gesture config receiver")
-        runCatching {
-            app.registerReceiver(ACTION_RECEIVE_LAUNCHER_CONFIG) { _, i ->
-                dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
-                gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
-                gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
-                log(TAG, "gesture config corner=$dropCorner")
-            }
-            app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
-                `package` = "android"
-                putExtra("sender", app.packageName)
-            })
-        }.onFailure { log(TAG, "gesture config receiver failed", it) }
-    }
-
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         EzXHelperInit.initHandleLoadPackage(lpparam)
         
@@ -204,22 +185,6 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val tisClass = loadClassOrNull("com.android.quickstep.TouchInteractionService")
         if (tisClass != null) {
             nativeAvailable = nativeTransition.install(lpparam.classLoader)
-            XposedBridge.hookAllMethods(tisClass, "onCreate", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    log(TAG, "tis onCreate")
-                    val service = param.thisObject as? android.app.Service ?: return
-                    setupConfigReceiver(service.application)
-                }
-            })
-            XposedBridge.hookAllMethods(tisClass, "onStartCommand", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    val service = param.thisObject as? android.app.Service ?: return
-                    setupConfigReceiver(service.application)
-                }
-            })
-
-                }
-            }
             // Android 17 moved input dispatch out of TouchInteractionService.
             val inputOwnerClass = loadClassOrNull("com.android.quickstep.TouchInteractionHandler") ?: tisClass
             XposedBridge.hookAllMethods(inputOwnerClass, "onInputEvent", object : XC_MethodHook() {
@@ -227,8 +192,26 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val event = param.args[0] as? MotionEvent ?: return
                     val action = event.actionMasked
 
-                    // Fallback in case the service callbacks are not reached.
-                    AndroidAppHelper.currentApplication()?.let { setupConfigReceiver(it) }
+                    // This launcher has no com.android.launcher3.Launcher to hook,
+                    // so the settings receiver is installed on first input.
+                    if (!configReceiverReady) {
+                        configReceiverReady = true
+                        AndroidAppHelper.currentApplication()?.let { app ->
+                            runCatching {
+                                app.registerReceiver(ACTION_RECEIVE_LAUNCHER_CONFIG) { _, i ->
+                                    dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
+                                    gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
+                                    gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
+                                    log(TAG, "config corner=$dropCorner")
+                                }
+                                app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
+                                    `package` = "android"
+                                    putExtra("sender", app.packageName)
+                                })
+                            }.onFailure { log(TAG, "config receiver failed", it) }
+                        }
+                    }
+
                     if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE &&
                         action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL &&
                         action != MotionEvent.ACTION_POINTER_DOWN) return
