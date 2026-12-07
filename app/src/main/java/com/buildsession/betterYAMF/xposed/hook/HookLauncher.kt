@@ -170,6 +170,24 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
+    private fun setupConfigReceiver(app: android.app.Application) {
+        if (gestureConfigRegistered) return
+        gestureConfigRegistered = true
+        log(TAG, "registering gesture config receiver")
+        runCatching {
+            app.registerReceiver(ACTION_RECEIVE_LAUNCHER_CONFIG) { _, i ->
+                dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
+                gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
+                gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
+                log(TAG, "gesture config corner=$dropCorner")
+            }
+            app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
+                `package` = "android"
+                putExtra("sender", app.packageName)
+            })
+        }.onFailure { log(TAG, "gesture config receiver failed", it) }
+    }
+
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         EzXHelperInit.initHandleLoadPackage(lpparam)
         
