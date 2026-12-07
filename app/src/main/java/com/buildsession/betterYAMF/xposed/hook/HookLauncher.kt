@@ -77,6 +77,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     private var isRegistered = false
+    private var gestureConfigRegistered = false
     private var hooksInstalled = false
 
     private val mDropZoneRect = Rect()
@@ -184,6 +185,26 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val tisClass = loadClassOrNull("com.android.quickstep.TouchInteractionService")
         if (tisClass != null) {
             nativeAvailable = nativeTransition.install(lpparam.classLoader)
+            // The launcher class the config receiver used to hang from does not
+            // exist on this ROM, so the gesture service registers its own copy.
+            // That is what keeps the freeform corner in sync without a reboot.
+            findMethod(tisClass) { name == "onCreate" }.hookAfter {
+                if (!gestureConfigRegistered) {
+                    gestureConfigRegistered = true
+                    val app = (it.thisObject as android.app.Service).application
+                    app.registerReceiver(object : android.content.BroadcastReceiver() {
+                        override fun onReceive(ctx: android.content.Context, i: Intent) {
+                            dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
+                            gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
+                            gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
+                        }
+                    }, android.content.IntentFilter(ACTION_RECEIVE_LAUNCHER_CONFIG))
+                    app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
+                        `package` = "android"
+                        putExtra("sender", app.packageName)
+                    })
+                }
+            }
             // Android 17 moved input dispatch out of TouchInteractionService.
             val inputOwnerClass = loadClassOrNull("com.android.quickstep.TouchInteractionHandler") ?: tisClass
             XposedBridge.hookAllMethods(inputOwnerClass, "onInputEvent", object : XC_MethodHook() {
