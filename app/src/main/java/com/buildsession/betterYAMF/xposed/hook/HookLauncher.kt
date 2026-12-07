@@ -202,19 +202,20 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         gestureConfigRegistered = true
                         runCatching {
                             val app = AndroidAppHelper.currentApplication()
-                            app.registerReceiver(object : android.content.BroadcastReceiver() {
-                                override fun onReceive(ctx: android.content.Context, i: Intent) {
-                                    dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
-                                    gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
-                                    gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
-                                    log(TAG, "gesture config corner=$dropCorner")
-                                }
-                            }, android.content.IntentFilter(ACTION_RECEIVE_LAUNCHER_CONFIG))
+                            // Needs the exported flag: the plain two argument
+                            // registerReceiver throws on Android 13+ for apps
+                            // targeting a recent SDK.
+                            app.registerReceiver(ACTION_RECEIVE_LAUNCHER_CONFIG) { _, i ->
+                                dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
+                                gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
+                                gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
+                                log(TAG, "gesture config corner=$dropCorner")
+                            }
                             app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
                                 `package` = "android"
                                 putExtra("sender", app.packageName)
                             })
-                        }
+                        }.onFailure { log(TAG, "gesture config receiver failed", it) }
                     }
                     if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE &&
                         action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL &&
