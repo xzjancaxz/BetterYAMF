@@ -368,6 +368,8 @@ class SidebarMenuService() : LifecycleService() {
             else savedX.coerceIn(0, maxX).toFloat()
         binding.llSidebarMenu.translationY =
             configY(landscape).coerceIn(0, maxY).toFloat()
+
+        Log.d("YAMFMenu", "place card=${cardWidth}x$cardHeight tx=${binding.llSidebarMenu.translationX} ty=${binding.llSidebarMenu.translationY} conf=$savedX,${configY(landscape)} rootH=${binding.root.height} top=${binding.llSidebarMenu.top}")
     }
 
     /** Dragging the handle moves the card and remembers the position. */
