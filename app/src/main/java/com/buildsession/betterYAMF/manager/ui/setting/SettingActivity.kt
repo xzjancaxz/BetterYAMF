@@ -129,7 +129,9 @@ class SettingActivity : AppCompatActivity() {
                         modes.forEachIndexed { index, i ->
                             menu.add(i).setOnMenuItemClickListener {
                                 btnWindowMode.text = i
-                                config.windowMode = index
+                                // This one was only changing the button label,
+                                // so the choice never reached the config.
+                                ConfigStore.update { it.windowMode = index }
                                 true
                             }
                         }

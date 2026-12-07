@@ -371,6 +371,12 @@ class SidebarMenuService() : LifecycleService() {
 
         card.translationX = (targetX - card.left).toFloat()
         card.translationY = (targetY - card.top).toFloat()
+
+        // Mirror the card the same way the bar does: the thin strip and the
+        // content flip to the inner side so both halves look alike.
+        card.layoutDirection =
+            if (config.sidebarOnRight) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+
         binding.root.alpha = 1f
     }
 
