@@ -245,8 +245,15 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             // the task card playing a canned animation instead of
                             // following the finger. A clear upward + rightward
                             // intent is enough to take ownership of the leash.
-                            val rightIntent = correctedX - mStartX > mScreenWidth * .025f
-                            val allowClaim = paused || (progress >= .08f && rightIntent)
+                            // Aim towards the chosen corner, otherwise a left
+                            // corner needed a pause before it reacted at all.
+                            val dx = correctedX - mStartX
+                            val dy = correctedY - mStartY
+                            val towardX = if (dropCorner == 1 || dropCorner == 3) -dx else dx
+                            val towardY = if (dropCorner >= 2) -dy else dy
+                            val cornerIntent = towardX > mScreenWidth * .025f ||
+                                towardY > mScreenHeight * .06f
+                            val allowClaim = paused || (progress >= .08f && cornerIntent)
                             nativeTransition.update(
                                 progress,
                                 correctedX - mStartX,
