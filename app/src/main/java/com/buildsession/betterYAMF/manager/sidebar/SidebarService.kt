@@ -82,6 +82,20 @@ class SidebarService : Service() {
         return START_STICKY
     }
 
+    /**
+     * A destroyed service only detaches its window when the whole process goes
+     * away. The app usually stays alive, so the bar has to be removed here or
+     * it keeps floating (and a second one stacks on top when it is re-enabled).
+     */
+    override fun onDestroy() {
+        if (this::binding.isInitialized) {
+            runCatching { windowManager.removeView(binding.root) }
+        }
+        setServiceState(this, ServiceState.STOPPED)
+        isServiceRunning = false
+        super.onDestroy()
+    }
+
     private fun sidebarColor(transparency: Int): String =
         if (transparency == 100) {
             "#AAAAAA"
@@ -149,6 +163,10 @@ class SidebarService : Service() {
 
         applyBarWidth()
 
+        // The restored Y can point past the bottom edge after a rotation or a
+        // resolution change, so pull the bar back once it has been measured.
+        binding.root.post { clampBarPosition() }
+
         setServiceState(this, ServiceState.STARTED)
 //        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
 //            // Android 14 / API 34 ke atas, wajib serviceType
@@ -207,12 +225,18 @@ class SidebarService : Service() {
 
             when (rotation) {
                 Surface.ROTATION_0, Surface.ROTATION_180 -> {
-                    params.y = config.portraitY
+                    params.y = SidebarGeometry.clampY(
+                        config.portraitY, binding.root.height,
+                        resources.displayMetrics.heightPixels
+                    )
                     windowManager.updateViewLayout(binding.root, params)
                     newOrientation = 0
                 }
                 Surface.ROTATION_90, Surface.ROTATION_270 -> {
-                    params.y = config.landscapeY
+                    params.y = SidebarGeometry.clampY(
+                        config.landscapeY, binding.root.height,
+                        resources.displayMetrics.heightPixels
+                    )
                     windowManager.updateViewLayout(binding.root, params)
                     newOrientation = 1
                 }
@@ -239,6 +263,16 @@ class SidebarService : Service() {
         binding.root.requestLayout()
     }
 
+    /** Keeps the bar fully on screen, including right after a drag. */
+    private fun clampBarPosition() {
+        val screenHeight = resources.displayMetrics.heightPixels
+        val clamped = SidebarGeometry.clampY(params.y, binding.root.height, screenHeight)
+        if (clamped != params.y) {
+            params.y = clamped
+            runCatching { windowManager.updateViewLayout(binding.root, params) }
+        }
+    }
+
     private fun openApp(event: MotionEvent): Boolean {
         job?.cancel()
         movable = false
@@ -261,7 +295,11 @@ class SidebarService : Service() {
 
     private fun moveSidebar(event: MotionEvent): Boolean {
         swipeX = event.rawX.toInt()
-        params.y = initialY + (event.rawY - initialTouchY).toInt()
+        params.y = SidebarGeometry.clampY(
+            initialY + (event.rawY - initialTouchY).toInt(),
+            binding.root.height,
+            resources.displayMetrics.heightPixels
+        )
 
         if (movable) {
             windowManager.updateViewLayout(binding.root, params)

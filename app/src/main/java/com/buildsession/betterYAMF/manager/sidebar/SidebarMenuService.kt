@@ -93,6 +93,19 @@ class SidebarMenuService() : LifecycleService() {
         }
     }
 
+    /**
+     * Same as the bar: the window has to go when the service does, otherwise it
+     * stays attached while the app process is still alive.
+     */
+    override fun onDestroy() {
+        if (this::binding.isInitialized) {
+            runCatching { windowManager.removeView(binding.root) }
+        }
+        setServiceState(this, ServiceState.STOPPED)
+        isServiceRunning = false
+        super.onDestroy()
+    }
+
     private fun initSidebar() {
         val themedContext = ContextThemeWrapper(this, R.style.Theme_Reyamf)
         val inflater = LayoutInflater.from(themedContext)
@@ -138,6 +151,10 @@ class SidebarMenuService() : LifecycleService() {
         }
 
         cardBgColor = binding.cvSideBarMenu.cardBackgroundColor
+
+        // The menu reuses the bar's Y, which can leave the card hanging off the
+        // bottom of the display. Pull it back once the card has a height.
+        binding.root.post { clampMenuPosition() }
 
         showApp.observe(this) { sidebarApp ->
             val receivedApps = mutableListOf<AppInfo>()
@@ -224,12 +241,18 @@ class SidebarMenuService() : LifecycleService() {
 
             when (rotation) {
                 Surface.ROTATION_0, Surface.ROTATION_180 -> {
-                    params.y = config.portraitY
+                    params.y = SidebarGeometry.clampY(
+                        config.portraitY, binding.llSidebarMenu.height,
+                        resources.displayMetrics.heightPixels
+                    )
                     windowManager.updateViewLayout(binding.root, params)
                     newOrientation = 0
                 }
                 Surface.ROTATION_90, Surface.ROTATION_270 -> {
-                    params.y = config.landscapeY
+                    params.y = SidebarGeometry.clampY(
+                        config.landscapeY, binding.llSidebarMenu.height,
+                        resources.displayMetrics.heightPixels
+                    )
                     windowManager.updateViewLayout(binding.root, params)
                     newOrientation = 1
                 }
@@ -345,6 +368,19 @@ class SidebarMenuService() : LifecycleService() {
             iReyamfRepository.getAppInfoList().collect {
                 _showApp.value = it
             }
+        }
+    }
+
+    private fun clampMenuPosition() {
+        val screenHeight = resources.displayMetrics.heightPixels
+        val clamped = SidebarGeometry.clampY(
+            params.y,
+            binding.llSidebarMenu.height,
+            screenHeight
+        )
+        if (clamped != params.y) {
+            params.y = clamped
+            runCatching { windowManager.updateViewLayout(binding.root, params) }
         }
     }
 

@@ -27,4 +27,13 @@ object SidebarGeometry {
         if (x == UNSET) return true
         return x + viewWidth / 2 > screenWidth / 2
     }
+
+    /**
+     * Keeps a window fully on screen. Without this the bar can be dragged past
+     * the bottom edge and the menu opened from it ends up half outside.
+     */
+    fun clampY(y: Int, contentHeight: Int, screenHeight: Int): Int {
+        val max = (screenHeight - contentHeight).coerceAtLeast(0)
+        return y.coerceIn(0, max)
+    }
 }
