@@ -136,9 +136,9 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         session?.takeIf { it.handler === param.thisObject }
 
     fun begin(taskId: Int, width: Int, height: Int, density: Float,
-        contentWidthDp: Int, contentHeightDp: Int, topInset: Int) {
+        contentWidthDp: Int, contentHeightDp: Int, topInset: Int, corner: Int = 0) {
         abort()
-        val s = Session(taskId, width, height, density, contentWidthDp, contentHeightDp, topInset)
+        val s = Session(taskId, width, height, density, contentWidthDp, contentHeightDp, topInset, corner)
         session = s
         // No target callback must never leave the input consumer captured indefinitely.
         main.postDelayed({ if (session === s && s.controller == null) release(s) }, 1500)
