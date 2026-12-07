@@ -27,11 +27,6 @@ import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
 import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService.Companion.SERVICE_NOTIFICATION_ID
 import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService.Companion.SERVICE_NOTIF_CHANNEL_ID
 import com.buildsession.betterYAMF.xposed.utils.vibratePhone
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import com.buildsession.betterYAMF.common.model.Config as YAMFConfig
 
 class SidebarService : Service() {
@@ -53,7 +48,6 @@ class SidebarService : Service() {
     private var initialY: Int = 0
     private var initialTouchX: Float = 0.toFloat()
     private var initialTouchY: Float = 0.toFloat()
-    private var job: Job? = null
     private var movable = false
     private var swipeX = 0
     private var dragging = false
@@ -172,7 +166,7 @@ class SidebarService : Service() {
                     // button, so touching it never shifts the window by accident.
                     dragFromHandle = event.y <= handleZonePx()
                     storeTouchs(event)
-                    if (dragFromHandle) startCounter()
+                    if (dragFromHandle) movable = true
                     true
                 }
 
@@ -268,7 +262,6 @@ class SidebarService : Service() {
     private fun handleZonePx(): Float = 28 * resources.displayMetrics.density
 
     private fun openApp(event: MotionEvent): Boolean {
-        job?.cancel()
         movable = false
         vibratePhone(this)
         startService(Intent(this, SidebarMenuService::class.java))
@@ -309,20 +302,11 @@ class SidebarService : Service() {
 
 
     private fun storeTouchs(event: MotionEvent): Boolean {
-        startCounter()
         initialX = params.x
         initialY = params.y
         initialTouchX = (event.rawX)
         initialTouchY = (event.rawY)
         return true
-    }
-
-    private fun startCounter() {
-        job = CoroutineScope(Dispatchers.IO).launch {
-            delay(200)
-            movable = true
-            vibratePhone(this@SidebarService)
-        }
     }
 
     private fun createNotification(): Notification {
