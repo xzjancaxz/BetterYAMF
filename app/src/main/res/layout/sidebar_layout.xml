@@ -10,6 +10,18 @@
     android:background="@android:color/transparent"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Visual grab handle. It sits under the touch mask so it never eats the
+         gesture, but it marks the only strip that moves the bar. -->
+    <View
+        android:id="@+id/dragHandle"
+        android:layout_width="14dp"
+        android:layout_height="3dp"
+        android:layout_marginStart="5dp"
+        android:layout_marginTop="7dp"
+        android:background="@drawable/sidebar_handle"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
     <View
         android:id="@+id/clickMask"
         android:layout_width="20dp"

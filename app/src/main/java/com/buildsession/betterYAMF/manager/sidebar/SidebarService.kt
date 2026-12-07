@@ -5,17 +5,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
-import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import android.view.Display
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
-import android.view.Surface
 import android.view.WindowManager
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.app.NotificationCompat
@@ -58,6 +56,8 @@ class SidebarService : Service() {
     private var job: Job? = null
     private var movable = false
     private var swipeX = 0
+    private var dragging = false
+    private var dragFromHandle = false
 
     var userId = 0
     private var orientation = 0
@@ -135,27 +135,7 @@ class SidebarService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         windowManager.addView(binding.root, params)
 
-        params.x = if (SidebarGeometry.isMirrored(
-                SidebarGeometry.savedX(config, false),
-                binding.root.width,
-                resources.displayMetrics.widthPixels
-            )
-        ) 100000 else -100000
-
-        val displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
-        val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
-        val rotation = display?.rotation ?: Surface.ROTATION_0
-        params.y = when (rotation) {
-            Surface.ROTATION_0, Surface.ROTATION_180 -> {
-                orientation = 0
-                config.portraitY
-            }
-            Surface.ROTATION_90, Surface.ROTATION_270 -> {
-                orientation = 1
-                config.landscapeY
-            }
-            else -> 0
-        }
+        orientation = if (isLandscape()) 1 else 0
 
         colorString = sidebarColor(config.sidebarTransparency)
 
@@ -163,9 +143,8 @@ class SidebarService : Service() {
 
         applyBarWidth()
 
-        // The restored Y can point past the bottom edge after a rotation or a
-        // resolution change, so pull the bar back once it has been measured.
-        binding.root.post { clampBarPosition() }
+        // Both offsets need a measured view, so place the bar once it has one.
+        binding.root.post { applyStoredPosition() }
 
         setServiceState(this, ServiceState.STARTED)
 //        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -188,18 +167,36 @@ class SidebarService : Service() {
         binding.clickMask.setOnTouchListener { v, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    dragging = false
+                    // Only the handle on top moves the bar. The rest of it is a
+                    // button, so touching it never shifts the window by accident.
+                    dragFromHandle = event.y <= handleZonePx()
                     storeTouchs(event)
+                    if (dragFromHandle) startCounter()
                     true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    moveSidebar(event)
+                    if (dragFromHandle && movable) {
+                        moveSidebar(event)
+                        dragging = true
+                    }
                     true
                 }
 
                 MotionEvent.ACTION_UP -> {
-                    openApp(event)
+                    if (!dragging) openApp(event)
+                    dragging = false
+                    dragFromHandle = false
                     v.performClick()
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    dragFromHandle = false
                     true
                 }
 
@@ -209,42 +206,14 @@ class SidebarService : Service() {
 
         binding.rootSidebar.post {
             binding.cvSideBar.setCardBackgroundColor(colorString.toColorInt())
-            val mirrored = SidebarGeometry.isMirrored(
-                SidebarGeometry.savedX(config, false),
-                binding.rootSidebar.width,
-                resources.displayMetrics.widthPixels
-            )
-            binding.rootSidebar.scaleX = if (mirrored) -1f else 1f
+            applyMirror()
         }
 
-        binding.root.addOnLayoutChangeListener {  _, _, _, _, _, _, _, _, _ ->
-            var newOrientation = 0
-            val displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
-            val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
-            val rotation = display?.rotation ?: Surface.ROTATION_0
-
-            when (rotation) {
-                Surface.ROTATION_0, Surface.ROTATION_180 -> {
-                    params.y = SidebarGeometry.clampY(
-                        config.portraitY, binding.root.height,
-                        resources.displayMetrics.heightPixels
-                    )
-                    windowManager.updateViewLayout(binding.root, params)
-                    newOrientation = 0
-                }
-                Surface.ROTATION_90, Surface.ROTATION_270 -> {
-                    params.y = SidebarGeometry.clampY(
-                        config.landscapeY, binding.root.height,
-                        resources.displayMetrics.heightPixels
-                    )
-                    windowManager.updateViewLayout(binding.root, params)
-                    newOrientation = 1
-                }
-            }
-
-
+        binding.root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val newOrientation = if (isLandscape()) 1 else 0
             if (orientation != newOrientation) {
                 orientation = newOrientation
+                binding.root.post { applyStoredPosition() }
             }
         }
     }
@@ -263,61 +232,78 @@ class SidebarService : Service() {
         binding.root.requestLayout()
     }
 
-    /** Keeps the bar fully on screen, including right after a drag. */
-    private fun clampBarPosition() {
-        val screenHeight = resources.displayMetrics.heightPixels
-        val clamped = SidebarGeometry.clampY(params.y, binding.root.height, screenHeight)
-        if (clamped != params.y) {
-            params.y = clamped
-            runCatching { windowManager.updateViewLayout(binding.root, params) }
-        }
+    private fun isLandscape(): Boolean =
+        resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    private fun configY(landscape: Boolean): Int =
+        if (landscape) config.landscapeY else config.portraitY
+
+    /**
+     * Puts the bar back where the user left it. A bar that was never moved
+     * starts against the right edge of the display.
+     */
+    private fun applyStoredPosition() {
+        val landscape = isLandscape()
+        val metrics = resources.displayMetrics
+        val viewWidth = binding.root.width
+        val viewHeight = binding.root.height
+
+        val savedX = SidebarGeometry.savedX(config, landscape)
+        val maxX = (metrics.widthPixels - viewWidth).coerceAtLeast(0)
+        params.x = if (savedX == SidebarGeometry.UNSET) maxX else savedX.coerceIn(0, maxX)
+        params.y = SidebarGeometry.clampY(configY(landscape), viewHeight, metrics.heightPixels)
+
+        runCatching { windowManager.updateViewLayout(binding.root, params) }
+        applyMirror()
     }
+
+    private fun applyMirror() {
+        val mirrored = SidebarGeometry.isMirrored(
+            params.x,
+            binding.rootSidebar.width,
+            resources.displayMetrics.widthPixels
+        )
+        binding.rootSidebar.scaleX = if (mirrored) -1f else 1f
+    }
+
+    /** Top strip of the bar that works as a drag handle. */
+    private fun handleZonePx(): Float = 28 * resources.displayMetrics.density
 
     private fun openApp(event: MotionEvent): Boolean {
         job?.cancel()
         movable = false
-        if (initialTouchY == event.rawY) {
-            vibratePhone(this)
-            startService(Intent(this, SidebarMenuService::class.java))
-            stopService()
-            isShown = false
-        }
-
-        if (swipeX > 200) {
-            vibratePhone(this)
-            startService(Intent(this, SidebarMenuService::class.java))
-            stopService()
-            isShown = false
-            swipeX = 0
-        }
+        vibratePhone(this)
+        startService(Intent(this, SidebarMenuService::class.java))
+        stopService()
+        isShown = false
+        swipeX = 0
         return true
     }
 
     private fun moveSidebar(event: MotionEvent): Boolean {
         swipeX = event.rawX.toInt()
+        val metrics = resources.displayMetrics
+        val maxX = (metrics.widthPixels - binding.root.width).coerceAtLeast(0)
+
+        params.x = (initialX + (event.rawX - initialTouchX).toInt()).coerceIn(0, maxX)
         params.y = SidebarGeometry.clampY(
             initialY + (event.rawY - initialTouchY).toInt(),
             binding.root.height,
-            resources.displayMetrics.heightPixels
+            metrics.heightPixels
         )
 
         if (movable) {
             windowManager.updateViewLayout(binding.root, params)
 
-            val displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
-            val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
-
-            display?.let {
-                when (it.rotation) {
-                    Surface.ROTATION_0, Surface.ROTATION_180 -> {
-                        config.portraitY = params.y
-                    }
-                    Surface.ROTATION_90, Surface.ROTATION_270 -> {
-                        config.landscapeY = params.y
-                    }
-                }
+            if (isLandscape()) {
+                config.landscapeX = params.x
+                config.landscapeY = params.y
+            } else {
+                config.portraitX = params.x
+                config.portraitY = params.y
             }
 
+            applyMirror()
             YAMFManagerProxy.updateConfig(gson.toJson(config))
         }
         return true
