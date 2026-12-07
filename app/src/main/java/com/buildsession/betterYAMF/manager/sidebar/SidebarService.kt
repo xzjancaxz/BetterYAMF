@@ -121,6 +121,9 @@ class SidebarService : Service() {
         params.gravity = Gravity.TOP or Gravity.START
 
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        // Stay invisible until the bar is on its edge, otherwise it flashes at
+        // the left corner for a frame while the layout settles.
+        binding.root.alpha = 0f
         windowManager.addView(binding.root, params)
 
         orientation = if (isLandscape()) 1 else 0
@@ -210,6 +213,7 @@ class SidebarService : Service() {
 
         runCatching { windowManager.updateViewLayout(binding.root, params) }
         applyMirror()
+        binding.root.alpha = 1f
     }
 
     private fun applyMirror() {

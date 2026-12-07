@@ -133,6 +133,7 @@ class SidebarMenuService() : LifecycleService() {
         params.gravity = Gravity.TOP or Gravity.START
 
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        binding.root.alpha = 0f
         windowManager.addView(binding.root, params)
 
         openedAt = SystemClock.uptimeMillis()
@@ -369,6 +370,7 @@ class SidebarMenuService() : LifecycleService() {
 
         card.translationX = (targetX - card.left).toFloat()
         card.translationY = (targetY - card.top).toFloat()
+        binding.root.alpha = 1f
     }
 
     private fun cardY(): Int = binding.llSidebarMenu.top + binding.llSidebarMenu.translationY.toInt()
@@ -382,7 +384,9 @@ class SidebarMenuService() : LifecycleService() {
         val card = binding.llSidebarMenu
         val metrics = resources.displayMetrics
 
+        var downX = 0f
         var downY = 0f
+        var startX = 0f
         var startY = 0f
         var onRight = config.sidebarOnRight
 
@@ -392,7 +396,9 @@ class SidebarMenuService() : LifecycleService() {
                     // Without this the ScrollView around the card steals the
                     // vertical movement and the drag turns into a scroll.
                     handle.parent?.requestDisallowInterceptTouchEvent(true)
+                    downX = event.rawX
                     downY = event.rawY
+                    startX = card.translationX
                     startY = card.translationY
                     onRight = config.sidebarOnRight
                     true
@@ -403,8 +409,11 @@ class SidebarMenuService() : LifecycleService() {
                     card.translationY =
                         (startY + (event.rawY - downY)).coerceIn(-card.top.toFloat(), maxY)
 
+                    // Use where the finger wants the card, not the snapped
+                    // translation, otherwise the centre never crosses the middle.
+                    val intendedX = startX + (event.rawX - downX)
                     val side = SidebarGeometry.isOnRight(
-                        card.left + card.translationX.toInt() + card.width / 2,
+                        card.left + intendedX.toInt() + card.width / 2,
                         metrics.widthPixels
                     )
                     if (side != onRight) {
