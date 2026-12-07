@@ -125,7 +125,9 @@ class SidebarMenuService() : LifecycleService() {
 
         params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
 
-        params.gravity = Gravity.NO_GRAVITY
+        // TOP|START makes params.x/y absolute from the display corner;
+        // NO_GRAVITY made the window manager centre it instead.
+        params.gravity = Gravity.TOP or Gravity.START
 
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         windowManager.addView(binding.root, params)
