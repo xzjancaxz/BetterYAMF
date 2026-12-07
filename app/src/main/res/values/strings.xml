@@ -62,6 +62,11 @@
     <string name="sidebar_transparency">Sidebar Transparency</string>
     <string name="_80">80</string>
     <string name="sidebar_width">Sidebar Width</string>
+    <string name="drop_corner">Freeform Corner</string>
+    <string name="corner_top_right">Top right</string>
+    <string name="corner_top_left">Top left</string>
+    <string name="corner_bottom_right">Bottom right</string>
+    <string name="corner_bottom_left">Bottom left</string>
     <string name="_4">4</string>
     <string name="window_rounded_corner">Window Rounded Corner</string>
     <string name="_20">20</string>

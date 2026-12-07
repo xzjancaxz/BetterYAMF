@@ -44,6 +44,8 @@ data class Config(
     /* Width of the sidebar bar, in dp. */
     var sidebarWidth: Int = 4,
     var windowRoundedCorner: Int = 20,
+    /* Target corner for the freeform gesture: 0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left. */
+    var dropCorner: Int = 0,
     var animationSpeed: Float = 5100f,
     var forcePreventRelaunch: Boolean = false
 ) {

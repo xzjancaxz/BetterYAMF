@@ -71,6 +71,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         const val EXTRA_HOOK_TASKBAR = "hookTaskbar"
         const val EXTRA_HOOK_POPUP = "hookPopup"
         const val EXTRA_HOOK_TRANSIENT_TASKBAR = "hookTransientTaskbar"
+        const val EXTRA_DROP_CORNER = "dropCorner"
         const val EXTRA_WINDOW_WIDTH = "gestureWindowWidth"
         const val EXTRA_WINDOW_HEIGHT = "gestureWindowHeight"
     }
@@ -98,6 +99,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     @Volatile private var mRotationCleanupPending = false
     private var gestureWindowWidth = 280
     private var gestureWindowHeight = 380
+    private var dropCorner = 0
+    private var lastCorner = -1
     private val nativeTransition = QuickstepWindowTransition { taskId ->
         AndroidAppHelper.currentApplication().sendBroadcast(
             Intent(YAMFManager.ACTION_OPEN_IN_YAMF).apply {
@@ -139,16 +142,23 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val newWidth = displayMetrics.widthPixels
         val newHeight = displayMetrics.heightPixels
         
-        if (newWidth != mScreenWidth || newHeight != mScreenHeight) {
+        if (newWidth != mScreenWidth || newHeight != mScreenHeight || lastCorner != dropCorner) {
             mScreenWidth = newWidth
             mScreenHeight = newHeight
-            
-            // 横屏下让释放区更宽一些，竖屏下保持原
-            // HyperOS-style compact quarter circle anchored to the upper-right corner.
+            lastCorner = dropCorner
+
+            // Compact quarter circle anchored to the corner picked in the app.
             val zoneSize = (96 * context.resources.displayMetrics.density).toInt()
                 .coerceAtMost((min(mScreenWidth, mScreenHeight) * .28f).toInt())
-            mDropZoneRect.set(mScreenWidth - zoneSize, 0, mScreenWidth, zoneSize)
-            
+
+            val onLeft = dropCorner == 1 || dropCorner == 3
+            val onBottom = dropCorner >= 2
+            mDropZoneRect.set(
+                if (onLeft) 0 else mScreenWidth - zoneSize,
+                if (onBottom) mScreenHeight - zoneSize else 0,
+                if (onLeft) zoneSize else mScreenWidth,
+                if (onBottom) mScreenHeight else zoneSize
+            )
         }
     }
 
@@ -221,7 +231,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                         android.view.WindowInsets.Type.statusBars()).top
                                 nativeTransition.begin(mCurrentTaskId, mScreenWidth, mScreenHeight,
                                     context.resources.displayMetrics.density, gestureWindowWidth,
-                                    gestureWindowHeight, topInset)
+                                    gestureWindowHeight, topInset, dropCorner)
                             }
                         }
                         MotionEvent.ACTION_MOVE -> if (mIsPotentialSwipeUp) {
@@ -343,6 +353,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         TAG,
                         "receive config hookRecent=$hookRecent hookTaskbar=$hookTaskbar hookPopup=$hookPopup hookTranslucentTaskbar=$hookTransientTaskbar"
                     ) */
+                    dropCorner = intent.getIntExtra(EXTRA_DROP_CORNER, 0)
                     if (hookRecent) runCatching { hookRecent(lpparam) }.onFailure { e ->
                         log(TAG, "hook recent failed", e) }
                     if (hookTaskbar) runCatching { hookTaskbar(lpparam) }.onFailure { e ->
@@ -553,8 +564,10 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
             view.alpha = 0f
             view.scaleX = .78f
             view.scaleY = .78f
-            view.pivotX = mDropZoneRect.width().toFloat()
-            view.pivotY = 0f
+            val onLeft = dropCorner == 1 || dropCorner == 3
+            val onBottom = dropCorner >= 2
+            view.pivotX = if (onLeft) 0f else mDropZoneRect.width().toFloat()
+            view.pivotY = if (onBottom) mDropZoneRect.height().toFloat() else 0f
             val lp = WindowManager.LayoutParams().apply {
                 type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 format = PixelFormat.TRANSLUCENT
@@ -563,7 +576,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 width = mDropZoneRect.width()
                 height = mDropZoneRect.height()
-                gravity = Gravity.TOP or Gravity.END
+                gravity = (if (onBottom) Gravity.BOTTOM else Gravity.TOP) or
+                    (if (onLeft) Gravity.START else Gravity.END)
             }
             runCatching { wm.addView(view, lp) }.onSuccess {
                 if (epoch != mDropZoneEpoch) {

@@ -30,7 +30,10 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
     val targetReached: Boolean get() = session?.targetReached == true
 
     private class Session(val taskId: Int, val width: Int, val height: Int, val density: Float,
-        contentWidthDp: Int, contentHeightDp: Int, val topInset: Int) {
+        contentWidthDp: Int, contentHeightDp: Int, val topInset: Int, val corner: Int) {
+
+        val onLeft = corner == 1 || corner == 3
+        val onBottom = corner >= 2
         var handler: Any? = null
         var controller: Any? = null
         var target: Any? = null
@@ -56,8 +59,14 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         val destination = RectF().apply {
             val w = (contentWidthDp * density).toInt().toFloat()
             val h = (contentHeightDp * density).toInt().toFloat()
-            val left = (width - w - (18 * density).toInt()).coerceAtLeast(0f)
-            val top = topInset + (24 * density).toInt().coerceAtMost((height - h).toInt().coerceAtLeast(0)) + 28 * density
+            val inset = (18 * density).toInt().toFloat()
+
+            val left = if (onLeft) inset else (width - w - inset).coerceAtLeast(0f)
+            val top = if (onBottom) {
+                (height - h - inset).coerceAtLeast(0f)
+            } else {
+                topInset + (24 * density).toInt().coerceAtMost((height - h).toInt().coerceAtLeast(0)) + 28 * density
+            }
             set(left, top, left + w, top + h)
         }
         val matrix = Matrix()
@@ -230,8 +239,11 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         // quarter-circle. The finger can stay lower on the window instead of
         // reaching the physical top-right corner of the display.
         val zoneRadius = 96f * s.density
-        val horizontalGap = (s.width - s.followRect.right).coerceAtLeast(0f)
-        val edgeDistance = hypot(horizontalGap, s.followRect.top.coerceAtLeast(0f))
+        val horizontalGap =
+            (if (s.onLeft) s.followRect.left else s.width - s.followRect.right).coerceAtLeast(0f)
+        val verticalGap =
+            (if (s.onBottom) s.height - s.followRect.bottom else s.followRect.top).coerceAtLeast(0f)
+        val edgeDistance = hypot(horizontalGap, verticalGap)
         val attractionStart = zoneRadius * 1.45f
         val windowProximity = if (shrinkP < .42f) 0f else
             ((attractionStart - edgeDistance) / (zoneRadius * .62f)).coerceIn(0f, 1f)
@@ -253,9 +265,11 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         val s = session ?: return false
         if (!s.claimed || !s.targetReached) return false
         val edgeDistance = hypot(
-            (s.width - s.followRect.right).coerceAtLeast(0f),
-            s.followRect.top.coerceAtLeast(0f)
+            (if (s.onLeft) s.followRect.left else s.width - s.followRect.right).coerceAtLeast(0f),
+            (if (s.onBottom) s.height - s.followRect.bottom else s.followRect.top).coerceAtLeast(0f)
         )
+        // The strict intent check was written for the top-right corner only.
+        if (s.corner != 0) return s.targetReached
         return LandscapeWindowCommitPolicy.allows(
             s.width, s.height, s.density, rightTravel, upwardTravel,
             durationMs, edgeDistance, 96f * s.density

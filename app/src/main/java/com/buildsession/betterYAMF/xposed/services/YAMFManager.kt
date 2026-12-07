@@ -182,6 +182,7 @@ object YAMFManager : IYAMFManager.Stub() {
                 putExtra(HookLauncher.EXTRA_HOOK_TASKBAR, config.hookLauncher.hookTaskbar)
                 putExtra(HookLauncher.EXTRA_HOOK_POPUP, config.hookLauncher.hookPopup)
                 putExtra(HookLauncher.EXTRA_HOOK_TRANSIENT_TASKBAR, config.hookLauncher.hookTransientTaskbar)
+                putExtra(HookLauncher.EXTRA_DROP_CORNER, config.dropCorner)
                 `package` = intent.getStringExtra("sender")
             }, 0)
         }

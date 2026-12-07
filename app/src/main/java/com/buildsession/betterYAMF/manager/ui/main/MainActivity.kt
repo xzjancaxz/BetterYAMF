@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
 import android.view.Menu
+import android.widget.PopupMenu
 import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
@@ -33,6 +34,7 @@ import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService
 import com.buildsession.betterYAMF.manager.sidebar.SidebarService
 import com.buildsession.betterYAMF.manager.ui.setting.SettingActivity
 import com.buildsession.betterYAMF.manager.utils.TipUtil
+import com.buildsession.betterYAMF.xposed.services.YAMFManager
 import com.buildsession.betterYAMF.xposed.IOpenCountListener
 
 class MainActivity : AppCompatActivity() {
@@ -188,6 +190,33 @@ class MainActivity : AppCompatActivity() {
                 applySidebarConfigLive()
             }
 
+            btnDropCorner.text = cornerLabel(config.dropCorner)
+            btnDropCorner.setOnClickListener {
+                val labels = listOf(
+                    getString(R.string.corner_top_right),
+                    getString(R.string.corner_top_left),
+                    getString(R.string.corner_bottom_right),
+                    getString(R.string.corner_bottom_left)
+                )
+                PopupMenu(this@MainActivity, btnDropCorner).apply {
+                    labels.forEachIndexed { index, label ->
+                        menu.add(label).setOnMenuItemClickListener {
+                            btnDropCorner.text = label
+                            ConfigStore.update { it.dropCorner = index }
+                            // The launcher reads these values once per start, so
+                            // ask it to pull them again.
+                            sendBroadcast(
+                                Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
+                                    `package` = "android"
+                                    putExtra("sender", packageName)
+                                }
+                            )
+                            true
+                        }
+                    }
+                }.show()
+            }
+
             sliderSidebarWidth.value = config.sidebarWidth.toFloat()
             tvSidebarWidthValue.text = "${config.sidebarWidth}"
             sliderSidebarWidth.addOnChangeListener { _, value, fromUser ->
@@ -198,6 +227,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    private fun cornerLabel(corner: Int): String = getString(
+        when (corner) {
+            1 -> R.string.corner_top_left
+            2 -> R.string.corner_bottom_right
+            3 -> R.string.corner_bottom_left
+            else -> R.string.corner_top_right
+        }
+    )
 
     /** Pushes the new slider values to the running bar instead of restarting it. */
     private fun applySidebarConfigLive() {
