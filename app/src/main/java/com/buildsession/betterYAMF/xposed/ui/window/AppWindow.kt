@@ -153,6 +153,24 @@ class AppWindow(
         runCatching { action?.invoke() }
     }
 
+    private var pendingWindowX: Int? = null
+    private var windowMoveScheduled = false
+
+    /** Moves the window towards the finger, one step per frame. */
+    private fun moveWindowNextFrame(targetX: Int) {
+        pendingWindowX = targetX
+        if (windowMoveScheduled) return
+        windowMoveScheduled = true
+        android.view.Choreographer.getInstance().postFrameCallback {
+            windowMoveScheduled = false
+            val x = pendingWindowX ?: return@postFrameCallback
+            pendingWindowX = null
+            if (params.x == x) return@postFrameCallback
+            params.x = x
+            runCatching { Instances.windowManager.updateViewLayout(binding.root, params) }
+        }
+    }
+
     private fun scheduleResizeCommit(delayMs: Long, block: () -> Unit) {
         pendingResizeCommit = block
         resizeCommitHandler.removeCallbacks(resizeCommitRunnable)
@@ -1529,6 +1547,10 @@ class AppWindow(
                             this.width = width
                             this.height = height
                         }
+                        // Keep the right edge in place while the finger moves the
+                        // left one, otherwise the preview shrinks from the right
+                        // and looks like the right handle.
+                        moveWindowNextFrame((rightEdge - width).coerceAtLeast(0))
                         scheduleResizeCommit(250) {
                             binding.vSizePreviewer.updateLayoutParams {
                                 this.width = width
