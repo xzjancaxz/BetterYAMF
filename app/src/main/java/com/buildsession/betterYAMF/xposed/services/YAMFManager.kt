@@ -550,6 +550,32 @@ object YAMFManager : IYAMFManager.Stub() {
         }
     }
 
+    /** Presses home on the main display, which dismisses the open carousel. */
+    private fun pressHomeKey() {
+        val down = KeyEvent(
+            SystemClock.uptimeMillis(),
+            SystemClock.uptimeMillis(),
+            KeyEvent.ACTION_DOWN,
+            KeyEvent.KEYCODE_HOME,
+            0
+        ).apply {
+            this.source = InputDevice.SOURCE_KEYBOARD
+            this.invokeMethod("setDisplayId", args(0), argTypes(Integer.TYPE))
+        }
+        Instances.inputManager.injectInputEvent(down, 0)
+        val up = KeyEvent(
+            SystemClock.uptimeMillis(),
+            SystemClock.uptimeMillis(),
+            KeyEvent.ACTION_UP,
+            KeyEvent.KEYCODE_HOME,
+            0
+        ).apply {
+            this.source = InputDevice.SOURCE_KEYBOARD
+            this.invokeMethod("setDisplayId", args(0), argTypes(Integer.TYPE))
+        }
+        Instances.inputManager.injectInputEvent(up, 0)
+    }
+
     private val OpenInYAMFBroadcastReceiver: BroadcastReceiver.(Context, Intent) -> Unit =
         { _: Context, intent: Intent ->
             val taskId = intent.getIntExtra(EXTRA_TASK_ID, 0)
@@ -559,30 +585,18 @@ object YAMFManager : IYAMFManager.Stub() {
             val source = intent.getIntExtra(EXTRA_SOURCE, SOURCE_UNSPECIFIED)
             createWindow(StartCmd(componentName, userId, taskId, source == SOURCE_GESTURE))
 
+            // The launcher keeps its task carousel open on builds where the
+            // state classes are not reachable from the gesture hook. Going home
+            // the same way the recents hook does closes it reliably.
+            if (source == SOURCE_GESTURE) {
+                android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed({ pressHomeKey() }, 300)
+            }
+
             // TODO: better way to close recents
             if (source == SOURCE_RECENT && config.recentBackHome) {
-                val down = KeyEvent(
-                    SystemClock.uptimeMillis(),
-                    SystemClock.uptimeMillis(),
-                    KeyEvent.ACTION_DOWN,
-                    KeyEvent.KEYCODE_HOME,
-                    0
-                ).apply {
-                    this.source = InputDevice.SOURCE_KEYBOARD
-                    this.invokeMethod("setDisplayId", args(0), argTypes(Integer.TYPE))
-                }
-                Instances.inputManager.injectInputEvent(down, 0)
-                val up = KeyEvent(
-                    SystemClock.uptimeMillis(),
-                    SystemClock.uptimeMillis(),
-                    KeyEvent.ACTION_UP,
-                    KeyEvent.KEYCODE_HOME,
-                    0
-                ).apply {
-                    this.source = InputDevice.SOURCE_KEYBOARD
-                    this.invokeMethod("setDisplayId", args(0), argTypes(Integer.TYPE))
-                }
-                Instances.inputManager.injectInputEvent(up, 0)
+                pressHomeKey()
             }
         }
 }
+
