@@ -1507,78 +1507,84 @@ class AppWindow(
      * Same resize behaviour as the right handle, but the window grows towards
      * the left so its right edge stays where it is.
      */
+    /**
+     * Resize from the left edge.
+     *
+     * Android anchors windows on their top-left corner only, so keeping the
+     * right edge still requires moving the window while its width changes.
+     * Instead of asking the window manager to do both on every touch sample,
+     * the window is expanded once to the left edge of the display when the
+     * handle is grabbed and the content is translated so nothing appears to
+     * move. The drag then only moves the preview inside that expanded window;
+     * the final geometry is written once on release.
+     */
     private fun leftResize(ibResize: ImageButton) {
         ibResize.setOnTouchListener(object : View.OnTouchListener {
-            var beginX = 0F
             var beginY = 0F
-            var beginWidth = 0
             var beginHeight = 0
-            var beginParamsX = 0
+            var startWindowX = 0
+            var rightEdge = 0
 
             override fun onTouch(v: View, event: MotionEvent): Boolean {
+                val minWidth = 180.dpToPx().toInt()
+                val minHeight = 220.dpToPx().toInt()
+                val metrics = context.resources.displayMetrics
+
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        beginX = event.rawX
                         beginY = event.rawY
-                        beginParamsX = params.x
-                        binding.vSizePreviewer.layoutParams.let {
-                            beginWidth = it.width
-                            beginHeight = it.height
+                        startWindowX = params.x
+                        rightEdge = startWindowX + binding.root.width
+                        beginHeight = binding.vSizePreviewer.layoutParams.height
+
+                        // One window change for the whole gesture.
+                        params.x = 0
+                        params.width = rightEdge
+                        runCatching {
+                            Instances.windowManager.updateViewLayout(binding.root, params)
                         }
+                        // Compensate so the content stays exactly where it was.
+                        binding.root.translationX = startWindowX.toFloat()
+
                         binding.vSizePreviewer.visibility = View.VISIBLE
                         binding.cvParent.strokeWidth = 0
                     }
 
                     MotionEvent.ACTION_MOVE -> {
-                        val grow = (beginX - event.rawX).toInt()
-                        val offsetY = (event.rawY - beginY).toInt()
-                        val metrics = context.resources.displayMetrics
-                        val minWidth = 180.dpToPx().toInt()
-                        val minHeight = 220.dpToPx().toInt()
-                        // The right edge has to stay put, so the ceiling is that
-                        // edge, not the distance to the screen edge.
-                        val rightEdge = beginParamsX + beginWidth
-                        val maxWidth = rightEdge.coerceAtLeast(minWidth)
-                        val width = (beginWidth + grow).coerceIn(minWidth, maxWidth)
+                        val left = event.rawX.toInt()
+                            .coerceIn(0, (rightEdge - minWidth).coerceAtLeast(0))
+                        val width = (rightEdge - left).coerceAtLeast(minWidth)
+                        val height = (beginHeight + (event.rawY - beginY).toInt())
+                            .coerceIn(minHeight, metrics.heightPixels)
 
-                        val height = (beginHeight + offsetY).coerceIn(minHeight, metrics.heightPixels)
-
+                        binding.vSizePreviewer.translationX = (left - startWindowX).toFloat()
                         binding.vSizePreviewer.updateLayoutParams {
                             this.width = width
                             this.height = height
                         }
-                        // Keep the right edge in place while the finger moves the
-                        // left one, otherwise the preview shrinks from the right
-                        // and looks like the right handle.
-                        moveWindowNextFrame((rightEdge - width).coerceAtLeast(0))
-                        scheduleResizeCommit(250) {
-                            binding.vSizePreviewer.updateLayoutParams {
-                                this.width = width
-                                this.height = height
-                            }
-                            surfaceView.updateLayoutParams {
-                                this.width = width
-                                this.height = height
-                            }
-                            // The window is positioned by this params object, not
-                            // by the root's layout params.
-                            params.x = (rightEdge - width).coerceAtLeast(0)
-                            runCatching {
-                                Instances.windowManager.updateViewLayout(binding.root, params)
-                            }
-                        }
                     }
 
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        cancelResizeCommit()
-                        binding.vSizePreviewer.post {
-                            surfaceView.updateLayoutParams {
-                                width = binding.vSizePreviewer.width
-                                height = binding.vSizePreviewer.height
-                            }
-                        }
+                        val left = event.rawX.toInt()
+                            .coerceIn(0, (rightEdge - minWidth).coerceAtLeast(0))
+                        val width = (rightEdge - left).coerceAtLeast(minWidth)
+                        val height = (beginHeight + (event.rawY - beginY).toInt())
+                            .coerceIn(minHeight, metrics.heightPixels)
 
                         binding.vSizePreviewer.visibility = View.GONE
+                        binding.vSizePreviewer.translationX = 0f
+                        binding.root.translationX = 0f
+
+                        surfaceView.updateLayoutParams {
+                            this.width = width
+                            this.height = height
+                        }
+                        params.width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                        params.x = left
+                        runCatching {
+                            Instances.windowManager.updateViewLayout(binding.root, params)
+                        }
+
                         moveToTopIfNeed(event)
                         binding.cvParent.strokeWidth = 2.dpToPx().toInt()
                         keepInScreen()
