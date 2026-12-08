@@ -1498,9 +1498,19 @@ class AppWindow(
                         val maxWidth = rightEdge.coerceAtLeast(minWidth)
                         val width = (beginWidth + grow).coerceIn(minWidth, maxWidth)
 
+                        val height = (beginHeight + offsetY).coerceIn(minHeight, metrics.heightPixels)
+
                         binding.vSizePreviewer.updateLayoutParams {
                             this.width = width
-                            height = (beginHeight + offsetY).coerceIn(minHeight, metrics.heightPixels)
+                            this.height = height
+                        }
+
+                        // The surface has to follow the finger, otherwise the
+                        // window keeps its width while x moves, which looks
+                        // exactly like the whole window sliding to the right.
+                        surfaceView.updateLayoutParams {
+                            this.width = width
+                            this.height = height
                         }
 
                         // The window is positioned by this params object, not
