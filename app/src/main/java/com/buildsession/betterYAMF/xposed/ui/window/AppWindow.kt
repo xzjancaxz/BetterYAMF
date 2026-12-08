@@ -1477,8 +1477,7 @@ class AppWindow(
                     MotionEvent.ACTION_DOWN -> {
                         beginX = event.rawX
                         beginY = event.rawY
-                        beginParamsX =
-                            (binding.root.layoutParams as WindowManager.LayoutParams).x
+                        beginParamsX = params.x
                         binding.vSizePreviewer.layoutParams.let {
                             beginWidth = it.width
                             beginHeight = it.height
@@ -1504,9 +1503,12 @@ class AppWindow(
                             height = (beginHeight + offsetY).coerceIn(minHeight, metrics.heightPixels)
                         }
 
-                        val lp = binding.root.layoutParams as WindowManager.LayoutParams
-                        lp.x = (rightEdge - width).coerceAtLeast(0)
-                        runCatching { Instances.windowManager.updateViewLayout(binding.root, lp) }
+                        // The window is positioned by this params object, not
+                        // by the root's layout params.
+                        params.x = (rightEdge - width).coerceAtLeast(0)
+                        runCatching {
+                            Instances.windowManager.updateViewLayout(binding.root, params)
+                        }
                     }
 
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
