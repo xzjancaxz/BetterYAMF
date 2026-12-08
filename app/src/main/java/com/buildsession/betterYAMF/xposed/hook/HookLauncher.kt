@@ -277,8 +277,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             // about a fifth of the screen AND the finger is
                             // heading sideways. A straight swipe is left to the
                             // system so Recents still open as usual.
-                            val sideways = towardX > mScreenWidth * .03f
-                            val allowClaim = sideways && progress >= .33f
+                            val sideways = towardX > mScreenWidth * .06f
+                            val allowClaim = sideways && progress >= .50f
                             nativeTransition.update(
                                 progress,
                                 correctedX - mStartX,

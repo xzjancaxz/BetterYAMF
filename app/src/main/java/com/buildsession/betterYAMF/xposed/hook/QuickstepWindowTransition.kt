@@ -168,7 +168,7 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
             // right first: this check ran after allowClaim and overrode it.
             // Same rule as the hook: enough height plus a sideways move.
             val towardX = if (s.onLeft) -dx else dx
-            if (progress < .30f || towardX < s.width * .03f) return
+            if (progress < .45f || towardX < s.width * .05f) return
             val systemRect = readSystemRect(s)
             if (systemRect != null && isUsableSystemRect(s, systemRect)) {
                 s.claimStart.set(systemRect)
