@@ -273,10 +273,12 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             val dy = correctedY - mStartY
                             val towardX = if (dropCorner == 1 || dropCorner == 3) -dx else dx
                             val towardY = if (dropCorner >= 2) -dy else dy
-                            // Wait until the swipe is clearly under way: about a
-                            // sixth of the screen. Before this it fired on the
-                            // slightest movement, which felt twitchy.
-                            val allowClaim = paused || progress >= .25f
+                            // Only take the gesture once the swipe has climbed
+                            // about a fifth of the screen AND the finger is
+                            // heading sideways. A straight swipe is left to the
+                            // system so Recents still open as usual.
+                            val sideways = towardX > mScreenWidth * .03f
+                            val allowClaim = sideways && progress >= .33f
                             nativeTransition.update(
                                 progress,
                                 correctedX - mStartX,
