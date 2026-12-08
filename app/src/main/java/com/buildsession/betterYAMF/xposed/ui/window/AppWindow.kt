@@ -278,6 +278,16 @@ class AppWindow(
             }
         }
         surfaceView.clipToOutline = true
+
+        // The size preview can stick out to the left of its original bounds
+        // while the left handle is dragged. The surrounding cards clip to their
+        // rounded outline, which cut the preview and made it look like it only
+        // grew to the right.
+        listOf(binding.cvParent, binding.cvBackground).forEach { card ->
+            card.clipChildren = false
+            card.clipToPadding = false
+            card.clipToOutline = false
+        }
         surfaceView.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ -> view.invalidateOutline() }
         (surfaceView as? SurfaceView)?.let { view ->
             // SurfaceView also punches a hole in its parent. Its native radius must
