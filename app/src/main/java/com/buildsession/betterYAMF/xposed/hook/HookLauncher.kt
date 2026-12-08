@@ -586,6 +586,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
             if (mDropZoneView != null) return@post
             val wm = context.getSystemService(android.content.Context.WINDOW_SERVICE) as WindowManager
             val view = WindowDropZoneView(context)
+            view.corner = dropCorner
             view.alpha = 0f
             view.scaleX = .78f
             view.scaleY = .78f

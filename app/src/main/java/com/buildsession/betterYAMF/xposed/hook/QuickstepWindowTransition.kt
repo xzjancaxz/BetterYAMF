@@ -245,7 +245,10 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
             (if (s.onBottom) s.height - s.followRect.bottom else s.followRect.top).coerceAtLeast(0f)
         val edgeDistance = hypot(horizontalGap, verticalGap)
         val attractionStart = zoneRadius * 1.45f
-        val windowProximity = if (shrinkP < .42f) 0f else
+        // The gate assumed the window travels up towards a top corner. On the
+        // bottom corners the window stays low, so it is never required.
+        val shrinkGate = if (s.onBottom) 0f else .42f
+        val windowProximity = if (shrinkP < shrinkGate) 0f else
             ((attractionStart - edgeDistance) / (zoneRadius * .62f)).coerceIn(0f, 1f)
         s.targetReached = windowProximity >= .45f
         val magneticInput = ((windowProximity - .30f) / .70f).coerceIn(0f, 1f)
