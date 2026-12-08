@@ -190,13 +190,20 @@ class MainActivity : AppCompatActivity() {
                 applySidebarConfigLive()
             }
 
+            // Bottom corners are no longer offered; fall back to the top right.
+            if (config.dropCorner > 1) {
+                config.dropCorner = 0
+                ConfigStore.update { it.dropCorner = 0 }
+                notifyLauncher()
+            }
             btnDropCorner.text = cornerLabel(config.dropCorner)
             btnDropCorner.setOnClickListener {
+                // Only the top corners can be reached: during the gesture the
+                // system drags the window upwards, so a bottom target is not a
+                // place the finger can carry it to.
                 val labels = listOf(
                     getString(R.string.corner_top_right),
-                    getString(R.string.corner_top_left),
-                    getString(R.string.corner_bottom_right),
-                    getString(R.string.corner_bottom_left)
+                    getString(R.string.corner_top_left)
                 )
                 PopupMenu(this@MainActivity, btnDropCorner).apply {
                     labels.forEachIndexed { index, label ->

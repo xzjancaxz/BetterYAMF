@@ -58,7 +58,6 @@ import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import java.lang.reflect.Proxy
-import kotlin.math.hypot
 import kotlin.math.min
 
 
@@ -276,11 +275,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             val towardY = if (dropCorner >= 2) -dy else dy
                             val cornerIntent = towardX > mScreenWidth * .025f ||
                                 towardY > mScreenHeight * .06f
-                            val travelled = hypot(
-                                correctedX - mStartX, correctedY - mStartY
-                            ) > mScreenHeight * .05f
-                            val allowClaim = paused ||
-                                (progress >= .08f && cornerIntent) || travelled
+                            val allowClaim = paused || cornerIntent || progress >= .08f
                             nativeTransition.update(
                                 progress,
                                 correctedX - mStartX,

@@ -167,7 +167,7 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
             // which is why aiming at the left corners needed a detour to the
             // right first: this check ran after allowClaim and overrode it.
             val towardX = if (s.onLeft) -dx else dx
-            if (progress < .02f && towardX < s.width * .02f) return
+            if (progress < .06f && towardX < s.width * .03f) return
             val systemRect = readSystemRect(s)
             if (systemRect != null && isUsableSystemRect(s, systemRect)) {
                 s.claimStart.set(systemRect)
