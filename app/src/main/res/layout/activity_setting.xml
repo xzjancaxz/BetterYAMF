@@ -117,6 +117,27 @@
             </LinearLayout>
 
             <TextView
+                android:id="@+id/tvPositionCorners"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:gravity="start|center_vertical"
+                android:text="@string/position_corners"
+                app:layout_constraintBottom_toBottomOf="@+id/btnPositionCorners"
+                app:layout_constraintEnd_toStartOf="@+id/btnPositionCorners"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toTopOf="@+id/btnPositionCorners" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnPositionCorners"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:textColor="?attr/colorOnSurface"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintTop_toBottomOf="@+id/sliderGestureSide" />
+
+            <TextView
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
@@ -204,7 +225,7 @@
                 android:layout_marginTop="15dp"
                 android:textColor="?attr/colorOnSurface"
                 app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintTop_toBottomOf="@+id/tvGestureSideValue" />
+                app:layout_constraintTop_toBottomOf="@+id/btnPositionCorners" />
 
             <TextView
                 android:id="@+id/tvGestureUp"

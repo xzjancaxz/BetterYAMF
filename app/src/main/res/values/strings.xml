@@ -63,6 +63,7 @@
     <string name="_80">80</string>
     <string name="sidebar_width">Sidebar Width</string>
     <string name="drop_corner">Freeform Corner</string>
+    <string name="position_corners">Position corners</string>
     <string name="gesture_up_threshold">Gesture: height before it arms</string>
     <string name="gesture_side_threshold">Gesture: sideways firmness</string>
     <string name="corner_top_right">Top right</string>

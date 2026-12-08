@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
+import android.widget.PopupMenu
 import android.util.Log
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -194,6 +195,26 @@ class SettingActivity : AppCompatActivity() {
             sForcePreventRelaunch.isChecked = config.forcePreventRelaunch
             sliderRounded.value = config.windowRoundedCorner.toFloat()
             sliderAnimationSpeed.value = config.animationSpeed
+            btnPositionCorners.text = cornerLabel(config.dropCorner)
+            btnPositionCorners.setOnClickListener {
+                val labels = listOf(
+                    getString(R.string.corner_top_right),
+                    getString(R.string.corner_top_left),
+                    getString(R.string.corner_bottom_right),
+                    getString(R.string.corner_bottom_left)
+                )
+                PopupMenu(this@SettingActivity, btnPositionCorners).apply {
+                    labels.forEachIndexed { index, label ->
+                        menu.add(label).setOnMenuItemClickListener {
+                            btnPositionCorners.text = label
+                            ConfigStore.update { it.dropCorner = index }
+                            pushLauncherConfig()
+                            true
+                        }
+                    }
+                }.show()
+            }
+
             sliderGestureUp.value = config.gestureUpPercent.toFloat()
             tvGestureUpValue.text = "${config.gestureUpPercent}%"
             sliderGestureSide.value = config.gestureSidePercent.toFloat()
@@ -222,6 +243,15 @@ class SettingActivity : AppCompatActivity() {
             }
         }
     }
+
+    private fun cornerLabel(corner: Int): String = getString(
+        when (corner) {
+            1 -> R.string.corner_top_left
+            2 -> R.string.corner_bottom_right
+            3 -> R.string.corner_bottom_left
+            else -> R.string.corner_top_right
+        }
+    )
 
     override fun onDestroy() {
         super.onDestroy()

@@ -191,29 +191,6 @@ class MainActivity : AppCompatActivity() {
                 applySidebarConfigLive()
             }
 
-            btnDropCorner.text = cornerLabel(config.dropCorner)
-            btnDropCorner.setOnClickListener {
-                val labels = listOf(
-                    getString(R.string.corner_top_right),
-                    getString(R.string.corner_top_left),
-                    getString(R.string.corner_bottom_right),
-                    getString(R.string.corner_bottom_left)
-                )
-                PopupMenu(this@MainActivity, btnDropCorner).apply {
-                    labels.forEachIndexed { index, label ->
-                        menu.add(label).setOnMenuItemClickListener {
-                            btnDropCorner.text = label
-                            ConfigStore.update { it.dropCorner = index }
-                            // Tell the launcher directly. Asking the system
-                            // service to relay it answered to this app instead,
-                            // so the launcher kept its boot values.
-                            notifyLauncher()
-                            true
-                        }
-                    }
-                }.show()
-            }
-
             sliderSidebarWidth.value = config.sidebarWidth.toFloat()
             tvSidebarWidthValue.text = "${config.sidebarWidth}"
             sliderSidebarWidth.addOnChangeListener { _, value, fromUser ->
@@ -224,6 +201,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    /** Pushes the current settings straight to the launcher process. */
+    private fun notifyLauncher() = pushLauncherConfig()
 
     /** Pushes the current settings straight to the launcher process. */
     private fun notifyLauncher() = pushLauncherConfig()
