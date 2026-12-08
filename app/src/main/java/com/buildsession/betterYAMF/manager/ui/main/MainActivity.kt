@@ -202,6 +202,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Pushes the new slider values to the running bar instead of restarting it. */
+    private fun applySidebarConfigLive() {
+        if (!config.enableSidebar) return
+        val intent = Intent(this, SidebarService::class.java)
+            .setAction(SidebarService.ACTION_APPLY_CONFIG)
+            .putExtra(SidebarService.EXTRA_WIDTH, config.sidebarWidth)
+            .putExtra(SidebarService.EXTRA_TRANSPARENCY, config.sidebarTransparency)
+        runCatching { startService(intent) }
+    }
+
     /** Pushes the current settings straight to the launcher process. */
     private fun notifyLauncher() = pushLauncherConfig()
 
