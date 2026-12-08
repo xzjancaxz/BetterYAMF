@@ -291,6 +291,21 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         )
     }
 
+    private fun findLauncherContainer(handler: Any): Any? {
+        var cls: Class<*>? = handler.javaClass
+        while (cls != null && cls != Any::class.java) {
+            for (field in cls.declaredFields) {
+                field.isAccessible = true
+                val value = runCatching { field.get(handler) }.getOrNull() ?: continue
+                if (runCatching { XposedHelpers.callMethod(value, "getStateManager") }.isSuccess) {
+                    return value
+                }
+            }
+            cls = cls.superclass
+        }
+        return null
+    }
+
     fun abort() { session?.let(::restoreSystemGesture) }
 
     private fun scheduleApply(s: Session) {
@@ -408,7 +423,12 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
                 if (commit) clearLauncherUi(s)
                 runCatching { handler?.let { XposedHelpers.callMethod(it, "reset") } }
                 if (commit && handler != null) runCatching {
-                    val container = XposedHelpers.getObjectField(handler, "mContainer")
+                    // The field is renamed by R8 on some launchers, so fall back
+                    // to looking for whatever object can report a state manager.
+                    val container = runCatching {
+                        XposedHelpers.getObjectField(handler, "mContainer")
+                    }.getOrElse { findLauncherContainer(handler) }
+                    log(HookLauncher.TAG, "commit container=${container?.javaClass?.name}")
                     // The state class does not exist on every launcher. Keeping
                     // it in its own block means the overview cleanup below still
                     // runs, otherwise Recents stay on screen after the gesture.
@@ -424,7 +444,18 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
                     }
                     // goToState(NORMAL) is a no-op when the logical state is
                     // already NORMAL, even if gesture-owned properties are stale.
-                    LauncherOverviewCleanup.finishHome(container, s.recents)
+                    if (container != null) {
+                        LauncherOverviewCleanup.finishHome(container, s.recents)
+                    } else {
+                        // Last resort: hide the carousel directly so it does not
+                        // stay on screen after the window was created.
+                        s.recents?.let { view ->
+                            runCatching {
+                                view.visibility = android.view.View.INVISIBLE
+                                view.alpha = 1f
+                            }
+                        }
+                    }
                 }
                 if (commit) s.recents?.alpha = s.recentsAlpha
                 if (commit) onCommit(s.taskId)
