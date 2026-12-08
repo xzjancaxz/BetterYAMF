@@ -158,6 +158,14 @@ class SidebarMenuService() : LifecycleService() {
         binding.root.post {
             applyStoredPosition()
             handleSidebarDrag()
+            // The theme attribute is not what the card ends up showing once the
+            // material elevation tint is applied, so copy the card's colour.
+            runCatching {
+                binding.dragHandle.background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 8.dpToPx()
+                    setColor(binding.cvSideBarMenu.cardBackgroundColor.defaultColor)
+                }
+            }
         }
 
         showApp.observe(this) { sidebarApp ->
