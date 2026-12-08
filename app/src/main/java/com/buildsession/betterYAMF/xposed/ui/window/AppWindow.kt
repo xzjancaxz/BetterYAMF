@@ -1493,8 +1493,10 @@ class AppWindow(
                         val metrics = context.resources.displayMetrics
                         val minWidth = 180.dpToPx().toInt()
                         val minHeight = 220.dpToPx().toInt()
-                        val maxWidth = (metrics.widthPixels - beginParamsX.coerceAtLeast(0))
-                            .coerceAtLeast(minWidth)
+                        // The right edge has to stay put, so the ceiling is that
+                        // edge, not the distance to the screen edge.
+                        val rightEdge = beginParamsX + beginWidth
+                        val maxWidth = rightEdge.coerceAtLeast(minWidth)
                         val width = (beginWidth + grow).coerceIn(minWidth, maxWidth)
 
                         binding.vSizePreviewer.updateLayoutParams {
@@ -1503,7 +1505,7 @@ class AppWindow(
                         }
 
                         val lp = binding.root.layoutParams as WindowManager.LayoutParams
-                        lp.x = (beginParamsX + (beginWidth - width)).coerceAtLeast(0)
+                        lp.x = (rightEdge - width).coerceAtLeast(0)
                         runCatching { Instances.windowManager.updateViewLayout(binding.root, lp) }
                     }
 

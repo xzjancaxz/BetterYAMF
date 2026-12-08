@@ -404,6 +404,7 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         release(s, restoreRecents = !commit)
         runCatching {
             val done = Runnable {
+                log(HookLauncher.TAG, "transition done commit=$commit handler=${handler != null} recents=${s.recents != null}")
                 if (commit) clearLauncherUi(s)
                 runCatching { handler?.let { XposedHelpers.callMethod(it, "reset") } }
                 if (commit && handler != null) runCatching {

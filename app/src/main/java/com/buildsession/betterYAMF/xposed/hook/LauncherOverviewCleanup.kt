@@ -7,6 +7,7 @@ import de.robv.android.xposed.XposedHelpers
 /** Complete the state application skipped when YAMF consumes onGestureEnded. */
 internal object LauncherOverviewCleanup {
     fun finishHome(launcher: Any, overview: View? = null) {
+        log(HookLauncher.TAG, "finishHome launcher=${launcher.javaClass.name} overview=${overview != null}")
         // Use the stock state handlers, rather than leaving a transparent but
         // interactive task carousel behind Home. This also cancels the gesture's
         // pending property animator, which could otherwise resurrect the headers.
@@ -17,7 +18,9 @@ internal object LauncherOverviewCleanup {
 
         val recents = overview ?: runCatching {
             XposedHelpers.callMethod(launcher, "getOverviewPanel") as? View
-        }.getOrNull() ?: return
+        }.getOrNull()
+        log(HookLauncher.TAG, "finishHome resolved=${recents?.javaClass?.name}")
+        if (recents == null) return
         recents.animate().cancel()
         // reset() unloads task data, not visibility. Content alpha can already
         // be zero while visibility is frozen, so explicitly unfreeze and hide.
