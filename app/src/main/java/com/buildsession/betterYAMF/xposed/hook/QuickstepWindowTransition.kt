@@ -166,9 +166,13 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
             // demanded a rightward drag and a fair amount of upward travel,
             // which is why aiming at the left corners needed a detour to the
             // right first: this check ran after allowClaim and overrode it.
-            // Same rule as the hook: enough height plus a sideways move.
+            // Same rule as the hook: enough height, and the sideways part has to
+            // be a real share of the climb, not the natural drift of a straight
+            // swipe.
             val towardX = if (s.onLeft) -dx else dx
-            if (progress < .45f || towardX < s.width * .05f) return
+            val climbed = progress * s.height * .60f
+            if (progress < .30f || towardX < s.width * .03f) return
+            if (towardX < climbed * .35f) return
             val systemRect = readSystemRect(s)
             if (systemRect != null && isUsableSystemRect(s, systemRect)) {
                 s.claimStart.set(systemRect)
