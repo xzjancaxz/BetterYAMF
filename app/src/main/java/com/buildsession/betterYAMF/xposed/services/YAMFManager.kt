@@ -197,6 +197,8 @@ object YAMFManager : IYAMFManager.Stub() {
                 putExtra(HookLauncher.EXTRA_HOOK_POPUP, config.hookLauncher.hookPopup)
                 putExtra(HookLauncher.EXTRA_HOOK_TRANSIENT_TASKBAR, config.hookLauncher.hookTransientTaskbar)
                 putExtra(HookLauncher.EXTRA_DROP_CORNER, config.dropCorner)
+                putExtra(HookLauncher.EXTRA_GESTURE_UP, config.gestureUpPercent)
+                putExtra(HookLauncher.EXTRA_GESTURE_SIDE, config.gestureSidePercent)
             }
 
             // Reply to whoever asked, but also to the launchers: the app pulls a

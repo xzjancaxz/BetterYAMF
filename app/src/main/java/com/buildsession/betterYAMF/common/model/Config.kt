@@ -46,6 +46,10 @@ data class Config(
     var windowRoundedCorner: Int = 20,
     /* Target corner for the freeform gesture: 0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left. */
     var dropCorner: Int = 0,
+    /* Gesture tuning, in percent. How far up before the corner gesture arms,
+       and how much sideways compared to that climb. */
+    var gestureUpPercent: Int = 20,
+    var gestureSidePercent: Int = 35,
     var animationSpeed: Float = 5100f,
     var forcePreventRelaunch: Boolean = false
 ) {

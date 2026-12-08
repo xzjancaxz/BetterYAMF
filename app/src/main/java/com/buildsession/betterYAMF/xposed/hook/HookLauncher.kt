@@ -72,6 +72,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         const val EXTRA_HOOK_POPUP = "hookPopup"
         const val EXTRA_HOOK_TRANSIENT_TASKBAR = "hookTransientTaskbar"
         const val EXTRA_DROP_CORNER = "dropCorner"
+        const val EXTRA_GESTURE_UP = "gestureUpPercent"
+        const val EXTRA_GESTURE_SIDE = "gestureSidePercent"
         const val EXTRA_WINDOW_WIDTH = "gestureWindowWidth"
         const val EXTRA_WINDOW_HEIGHT = "gestureWindowHeight"
     }
@@ -102,6 +104,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private var gestureWindowWidth = 280
     private var gestureWindowHeight = 380
     private var dropCorner = 0
+    private var gestureUpPercent = 20
+    private var gestureSidePercent = 35
     private var lastCorner = -1
     private val nativeTransition = QuickstepWindowTransition { taskId ->
         AndroidAppHelper.currentApplication().sendBroadcast(
@@ -200,6 +204,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             runCatching {
                                 app.registerReceiver(ACTION_RECEIVE_LAUNCHER_CONFIG) { _, i ->
                                     dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
+                                    gestureUpPercent = i.getIntExtra(EXTRA_GESTURE_UP, 20)
+                                    gestureSidePercent = i.getIntExtra(EXTRA_GESTURE_SIDE, 35)
                                     gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
                                     gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
                                     log(TAG, "config corner=$dropCorner")
@@ -254,7 +260,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                         android.view.WindowInsets.Type.statusBars()).top
                                 nativeTransition.begin(mCurrentTaskId, mScreenWidth, mScreenHeight,
                                     context.resources.displayMetrics.density, gestureWindowWidth,
-                                    gestureWindowHeight, topInset, dropCorner)
+                                    gestureWindowHeight, topInset, dropCorner,
+                                    gestureUpPercent, gestureSidePercent)
                             }
                         }
                         MotionEvent.ACTION_MOVE -> if (mIsPotentialSwipeUp) {
@@ -281,9 +288,12 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             // has climbed. A straight swipe drifts a little, but
                             // it never drifts a third of the distance travelled.
                             val climbed = (mStartY - correctedY).coerceAtLeast(1f)
-                            val sideways = towardX > mScreenWidth * .04f &&
-                                towardX > climbed * .35f
-                            val allowClaim = sideways && progress >= .33f
+                            val sideRatio = gestureSidePercent / 100f
+                            val sideways = towardX > mScreenWidth * .02f &&
+                                towardX > climbed * sideRatio
+                            // progress is measured over 60% of the display
+                            val needed = (gestureUpPercent / 100f) / .60f
+                            val allowClaim = sideways && progress >= needed
                             nativeTransition.update(
                                 progress,
                                 correctedX - mStartX,

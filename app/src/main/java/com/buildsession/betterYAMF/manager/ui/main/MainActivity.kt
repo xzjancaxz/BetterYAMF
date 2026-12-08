@@ -23,6 +23,7 @@ import com.buildsession.betterYAMF.BuildConfig
 import com.buildsession.betterYAMF.R
 import com.buildsession.betterYAMF.common.getAttr
 import com.buildsession.betterYAMF.common.ConfigStore
+import com.buildsession.betterYAMF.common.pushLauncherConfig
 import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.common.model.Config
 import com.buildsession.betterYAMF.common.runMain
@@ -232,21 +233,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Pushes the current settings straight to the launcher process. */
-    private fun notifyLauncher() {
-        val live = ConfigStore.read()
-        val payload = Intent(HookLauncher.ACTION_RECEIVE_LAUNCHER_CONFIG).apply {
-            putExtra(HookLauncher.EXTRA_HOOK_RECENT, live.hookLauncher.hookRecents)
-            putExtra(HookLauncher.EXTRA_WINDOW_WIDTH, live.defaultWindowWidth)
-            putExtra(HookLauncher.EXTRA_WINDOW_HEIGHT, live.defaultWindowHeight)
-            putExtra(HookLauncher.EXTRA_HOOK_TASKBAR, live.hookLauncher.hookTaskbar)
-            putExtra(HookLauncher.EXTRA_HOOK_POPUP, live.hookLauncher.hookPopup)
-            putExtra(HookLauncher.EXTRA_HOOK_TRANSIENT_TASKBAR, live.hookLauncher.hookTransientTaskbar)
-            putExtra(HookLauncher.EXTRA_DROP_CORNER, live.dropCorner)
-        }
-        LAUNCHER_PACKAGES.forEach { pkg ->
-            runCatching { sendBroadcast(Intent(payload).apply { `package` = pkg }) }
-        }
-    }
+    private fun notifyLauncher() = pushLauncherConfig()
 
     private fun cornerLabel(corner: Int): String = getString(
         when (corner) {

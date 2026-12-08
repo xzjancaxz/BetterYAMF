@@ -16,6 +16,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
 import com.buildsession.betterYAMF.R
 import com.buildsession.betterYAMF.common.ConfigStore
+import com.buildsession.betterYAMF.common.pushLauncherConfig
 import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.databinding.ActivitySettingBinding
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
@@ -147,6 +148,20 @@ class SettingActivity : AppCompatActivity() {
                 }
             })
 
+            sliderGestureUp.addOnChangeListener { _, value, fromUser ->
+                if (!fromUser) return@addOnChangeListener
+                tvGestureUpValue.text = "${value.toInt()}%"
+                ConfigStore.update { it.gestureUpPercent = value.toInt() }
+                pushLauncherConfig()
+            }
+
+            sliderGestureSide.addOnChangeListener { _, value, fromUser ->
+                if (!fromUser) return@addOnChangeListener
+                tvGestureSideValue.text = "${value.toInt()}%"
+                ConfigStore.update { it.gestureSidePercent = value.toInt() }
+                pushLauncherConfig()
+            }
+
             sliderAnimationSpeed.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
                 override fun onStartTrackingTouch(slider: Slider) {}
                 override fun onStopTrackingTouch(slider: Slider) {
@@ -176,6 +191,10 @@ class SettingActivity : AppCompatActivity() {
             sForcePreventRelaunch.isChecked = config.forcePreventRelaunch
             sliderRounded.value = config.windowRoundedCorner.toFloat()
             sliderAnimationSpeed.value = config.animationSpeed
+            sliderGestureUp.value = config.gestureUpPercent.toFloat()
+            tvGestureUpValue.text = "${config.gestureUpPercent}%"
+            sliderGestureSide.value = config.gestureSidePercent.toFloat()
+            tvGestureSideValue.text = "${config.gestureSidePercent}%"
             tvRoundedValue.text = "${config.windowRoundedCorner}"
             tvAnimationSpeedValue.text = if (config.animationSpeed == 5100f) getString(R.string.default_speed) else "${config.animationSpeed.toFloat()}"
             btnSurface.text = when (config.surfaceView) {

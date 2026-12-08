@@ -30,7 +30,8 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
     val targetReached: Boolean get() = session?.targetReached == true
 
     private class Session(val taskId: Int, val width: Int, val height: Int, val density: Float,
-        contentWidthDp: Int, contentHeightDp: Int, val topInset: Int, val corner: Int) {
+        contentWidthDp: Int, contentHeightDp: Int, val topInset: Int, val corner: Int,
+        val upPercent: Int, val sidePercent: Int) {
 
         val onLeft = corner == 1 || corner == 3
         val onBottom = corner >= 2
@@ -136,9 +137,11 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         session?.takeIf { it.handler === param.thisObject }
 
     fun begin(taskId: Int, width: Int, height: Int, density: Float,
-        contentWidthDp: Int, contentHeightDp: Int, topInset: Int, corner: Int = 0) {
+        contentWidthDp: Int, contentHeightDp: Int, topInset: Int, corner: Int = 0,
+        upPercent: Int = 20, sidePercent: Int = 35) {
         abort()
-        val s = Session(taskId, width, height, density, contentWidthDp, contentHeightDp, topInset, corner)
+        val s = Session(taskId, width, height, density, contentWidthDp, contentHeightDp, topInset,
+            corner, upPercent, sidePercent)
         session = s
         // No target callback must never leave the input consumer captured indefinitely.
         main.postDelayed({ if (session === s && s.controller == null) release(s) }, 1500)
@@ -171,8 +174,10 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
             // swipe.
             val towardX = if (s.onLeft) -dx else dx
             val climbed = progress * s.height * .60f
-            if (progress < .30f || towardX < s.width * .03f) return
-            if (towardX < climbed * .35f) return
+            val needed = (s.upPercent / 100f) / .60f
+            if (progress < needed) return
+            if (towardX < s.width * .02f) return
+            if (towardX < climbed * (s.sidePercent / 100f)) return
             val systemRect = readSystemRect(s)
             if (systemRect != null && isUsableSystemRect(s, systemRect)) {
                 s.claimStart.set(systemRect)

@@ -204,7 +204,69 @@
                 android:layout_marginTop="15dp"
                 android:textColor="?attr/colorOnSurface"
                 app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintTop_toBottomOf="@+id/tvGestureSideValue" />
+
+            <TextView
+                android:id="@+id/tvGestureUp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/gesture_up_threshold"
+                app:layout_constraintStart_toStartOf="parent"
                 app:layout_constraintTop_toBottomOf="@+id/tvAnimationSpeedValue" />
+
+            <com.google.android.material.slider.Slider
+                android:id="@+id/sliderGestureUp"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:stepSize="1"
+                android:value="20"
+                android:valueFrom="5"
+                android:valueTo="50"
+                app:layout_constraintEnd_toStartOf="@+id/tvGestureUpValue"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@+id/tvGestureUp" />
+
+            <TextView
+                android:id="@+id/tvGestureUpValue"
+                android:layout_width="wrap_content"
+                android:layout_height="0dp"
+                android:gravity="center"
+                app:layout_constraintBottom_toBottomOf="@+id/sliderGestureUp"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintTop_toTopOf="@+id/sliderGestureUp" />
+
+            <TextView
+                android:id="@+id/tvGestureSide"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/gesture_side_threshold"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@+id/sliderGestureUp" />
+
+            <com.google.android.material.slider.Slider
+                android:id="@+id/sliderGestureSide"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:stepSize="1"
+                android:value="35"
+                android:valueFrom="10"
+                android:valueTo="100"
+                app:layout_constraintEnd_toStartOf="@+id/tvGestureSideValue"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@+id/tvGestureSide" />
+
+            <TextView
+                android:id="@+id/tvGestureSideValue"
+                android:layout_width="wrap_content"
+                android:layout_height="0dp"
+                android:gravity="center"
+                app:layout_constraintBottom_toBottomOf="@+id/sliderGestureSide"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintTop_toTopOf="@+id/sliderGestureSide" />
 
             <com.google.android.material.materialswitch.MaterialSwitch
                 android:id="@+id/s_coloerd"
