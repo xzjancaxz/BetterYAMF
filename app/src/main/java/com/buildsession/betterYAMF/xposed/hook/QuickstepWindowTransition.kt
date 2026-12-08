@@ -162,10 +162,12 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         if (s.ending) return
         if (!s.claimed) {
             if (!allowClaim) return
-            // Claim as soon as the paused gesture has a clear rightward
-            // intention. Waiting for the recents card to fully settle makes
-            // the handoff visibly jump from the centre of the screen.
-            if (progress < .08f || dx < s.width * .025f) return
+            // Claim as soon as the gesture is clearly deliberate. The old test
+            // demanded a rightward drag and a fair amount of upward travel,
+            // which is why aiming at the left corners needed a detour to the
+            // right first: this check ran after allowClaim and overrode it.
+            val towardX = if (s.onLeft) -dx else dx
+            if (progress < .02f && towardX < s.width * .02f) return
             val systemRect = readSystemRect(s)
             if (systemRect != null && isUsableSystemRect(s, systemRect)) {
                 s.claimStart.set(systemRect)
