@@ -316,7 +316,7 @@ class SidebarMenuService() : LifecycleService() {
 
             animateResize(
                 binding.cvSideBarMenu,
-                3.dpToPx().toInt(), 130.dpToPx().toInt(),
+                3.dpToPx().toInt(), 112.dpToPx().toInt(),
                 75.dpToPx().toInt(), 420.dpToPx().toInt(), this@SidebarMenuService
             ) {
                 binding.sideBarMenu.visibility = View.VISIBLE
@@ -338,7 +338,7 @@ class SidebarMenuService() : LifecycleService() {
             animateAlpha(binding.cvExtraTool, 1f, 0f) {
                 animateResize(
                     binding.cvSideBarMenu,
-                    130.dpToPx().toInt(), 3.dpToPx().toInt(),
+                    112.dpToPx().toInt(), 3.dpToPx().toInt(),
                     420.dpToPx().toInt(), 75.dpToPx().toInt(), this
                 ) {
                     binding.sideBarMenu.visibility = View.GONE
@@ -353,7 +353,7 @@ class SidebarMenuService() : LifecycleService() {
         } else {
             animateResize(
                 binding.cvSideBarMenu,
-                130.dpToPx().toInt(), 3.dpToPx().toInt(),
+                112.dpToPx().toInt(), 3.dpToPx().toInt(),
                 420.dpToPx().toInt(), 75.dpToPx().toInt(), this
             ) {
                 binding.sideBarMenu.visibility = View.GONE

@@ -30,7 +30,7 @@
 
             <androidx.constraintlayout.widget.ConstraintLayout
                 android:id="@+id/sideBarMenu"
-                android:layout_width="130dp"
+                android:layout_width="112dp"
                 android:layout_height="420dp"
                 android:orientation="vertical"
                 android:paddingVertical="10dp"
