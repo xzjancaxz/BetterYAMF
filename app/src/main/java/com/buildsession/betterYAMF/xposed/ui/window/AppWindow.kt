@@ -145,30 +145,16 @@ class AppWindow(
      * moves the preview; the real size is applied when the finger stops for a
      * moment or is released.
      */
+    /** Where the content sits inside the window root, for the size preview. */
+    private var previewContentX = 0
+    private var previewContentY = 0
+
     private val resizeCommitHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var pendingResizeCommit: (() -> Unit)? = null
     private val resizeCommitRunnable = Runnable {
         val action = pendingResizeCommit
         pendingResizeCommit = null
         runCatching { action?.invoke() }
-    }
-
-    private var pendingWindowX: Int? = null
-    private var windowMoveScheduled = false
-
-    /** Moves the window towards the finger, one step per frame. */
-    private fun moveWindowNextFrame(targetX: Int) {
-        pendingWindowX = targetX
-        if (windowMoveScheduled) return
-        windowMoveScheduled = true
-        android.view.Choreographer.getInstance().postFrameCallback {
-            windowMoveScheduled = false
-            val x = pendingWindowX ?: return@postFrameCallback
-            pendingWindowX = null
-            if (params.x == x) return@postFrameCallback
-            params.x = x
-            runCatching { Instances.windowManager.updateViewLayout(binding.root, params) }
-        }
     }
 
     private fun scheduleResizeCommit(delayMs: Long, block: () -> Unit) {
@@ -287,6 +273,21 @@ class AppWindow(
             card.clipChildren = false
             card.clipToPadding = false
             card.clipToOutline = false
+        }
+
+        // The size preview has to live directly under the window root: inside
+        // the content card it was clipped to the old window bounds, which cut
+        // it off while the left handle pushed it past them.
+        runCatching {
+            val preview = binding.vSizePreviewer
+            (preview.parent as? android.view.ViewGroup)?.removeView(preview)
+            val lp = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            lp.leftToLeft = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+            lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
+            binding.root.addView(preview, lp)
         }
         surfaceView.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ -> view.invalidateOutline() }
         (surfaceView as? SurfaceView)?.let { view ->
@@ -1528,10 +1529,52 @@ class AppWindow(
      * move. The drag then only moves the preview inside that expanded window;
      * the final geometry is written once on release.
      */
+    /** Offset of the content surface within the window root. */
+    private fun contentOffsetInRoot(): IntArray {
+        var x = 0
+        var y = 0
+        var view: View = surfaceView
+        while (view !== binding.root) {
+            x += view.left
+            y += view.top
+            view = view.parent as? View ?: break
+        }
+        return intArrayOf(x, y)
+    }
+
+    /**
+     * Puts the size preview over the content. It is a direct child of the
+     * window root, so no content card can clip it while it stretches.
+     */
+    private fun placePreviewAtContent(width: Int, height: Int, translationX: Float) {
+        binding.vSizePreviewer.updateLayoutParams {
+            (this as? androidx.constraintlayout.widget.ConstraintLayout.LayoutParams)?.let { lp ->
+                lp.leftMargin = previewContentX
+                lp.topMargin = previewContentY
+            }
+            this.width = width
+            this.height = height
+        }
+        binding.vSizePreviewer.translationX = translationX
+        binding.vSizePreviewer.visibility = View.VISIBLE
+    }
+
+    /**
+     * Resize from the left edge.
+     *
+     * Android anchors windows on their top-left corner only, so keeping the
+     * right edge still requires moving the window while its width changes.
+     * The window is expanded once to the left edge of the display when the
+     * handle is grabbed and the content is translated so nothing appears to
+     * move. The drag then only moves the preview, which lives under the
+     * window root and cannot be clipped; the final geometry is written once
+     * on release.
+     */
     private fun leftResize(ibResize: ImageButton) {
         ibResize.setOnTouchListener(object : View.OnTouchListener {
             var beginY = 0F
-            var beginHeight = 0
+            var beginContentWidth = 0
+            var beginContentHeight = 0
             var startWindowX = 0
             var rightEdge = 0
 
@@ -1545,7 +1588,12 @@ class AppWindow(
                         beginY = event.rawY
                         startWindowX = params.x
                         rightEdge = startWindowX + binding.root.width
-                        beginHeight = binding.vSizePreviewer.layoutParams.height
+                        beginContentWidth = surfaceView.width
+                        beginContentHeight = surfaceView.height
+
+                        val offset = contentOffsetInRoot()
+                        previewContentX = offset[0]
+                        previewContentY = offset[1]
 
                         // One window change for the whole gesture.
                         params.x = 0
@@ -1556,33 +1604,39 @@ class AppWindow(
                         // Compensate so the content stays exactly where it was.
                         binding.root.translationX = startWindowX.toFloat()
 
-                        binding.vSizePreviewer.visibility = View.VISIBLE
+                        // The preview rests over the untouched content.
+                        placePreviewAtContent(beginContentWidth, beginContentHeight, 0f)
                         binding.cvParent.strokeWidth = 0
-                        Log.d(TAG, "left down x=${params.x} w=${params.width} root=${binding.root.width} right=$rightEdge")
+                        Log.d(TAG, "left down x=$startWindowX w=${binding.root.width} right=$rightEdge")
                     }
 
                     MotionEvent.ACTION_MOVE -> {
                         val left = event.rawX.toInt()
                             .coerceIn(0, (rightEdge - minWidth).coerceAtLeast(0))
-                        val width = (rightEdge - left).coerceAtLeast(minWidth)
-                        val height = (beginHeight + (event.rawY - beginY).toInt())
+                        val width = (startWindowX + beginContentWidth - left).coerceAtLeast(1)
+                        val height = (beginContentHeight + (event.rawY - beginY).toInt())
                             .coerceIn(minHeight, metrics.heightPixels)
 
+                        // A root child at this translation shows its left edge
+                        // at left + contentX on screen: the finger's edge,
+                        // with the content's right side standing still.
                         binding.vSizePreviewer.translationX = (left - startWindowX).toFloat()
-                        Log.d(TAG, "left move raw=${event.rawX.toInt()} left=$left tx=${binding.vSizePreviewer.translationX} root=${binding.root.width}")
                         binding.vSizePreviewer.updateLayoutParams {
                             this.width = width
                             this.height = height
                         }
+                        Log.d(TAG, "left move raw=${event.rawX.toInt()} left=$left w=$width root=${binding.root.width}")
                     }
 
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         val left = event.rawX.toInt()
                             .coerceIn(0, (rightEdge - minWidth).coerceAtLeast(0))
-                        val width = (rightEdge - left).coerceAtLeast(minWidth)
-                        val height = (beginHeight + (event.rawY - beginY).toInt())
+                        val width = (startWindowX + beginContentWidth - left).coerceAtLeast(1)
+                        val height = (beginContentHeight + (event.rawY - beginY).toInt())
                             .coerceIn(minHeight, metrics.heightPixels)
 
+                        // Hide the preview before the window settles, so the
+                        // last frame does not show it out of place.
                         binding.vSizePreviewer.visibility = View.GONE
                         binding.vSizePreviewer.translationX = 0f
                         binding.root.translationX = 0f
@@ -1622,11 +1676,14 @@ class AppWindow(
                     MotionEvent.ACTION_DOWN -> {
                         beginX = event.rawX
                         beginY = event.rawY
-                        binding.vSizePreviewer.layoutParams.let {
-                            beginWidth = it.width
-                            beginHeight = it.height
-                        }
-                        binding.vSizePreviewer.visibility = View.VISIBLE
+                        // The preview hangs under the window root; anchor it
+                        // over the content before anything moves.
+                        val offset = contentOffsetInRoot()
+                        previewContentX = offset[0]
+                        previewContentY = offset[1]
+                        beginWidth = surfaceView.width
+                        beginHeight = surfaceView.height
+                        placePreviewAtContent(beginWidth, beginHeight, 0f)
                         binding.cvParent.strokeWidth = 0
                     }
                     MotionEvent.ACTION_MOVE -> {
@@ -1642,15 +1699,8 @@ class AppWindow(
                         val width = (beginWidth + offsetX.toInt()).coerceIn(minWidth, maxWidth)
                         val height = (beginHeight + offsetY.toInt()).coerceIn(minHeight, maxHeight)
 
-                        binding.vSizePreviewer.updateLayoutParams {
-                            this.width = width
-                            this.height = height
-                        }
+                        placePreviewAtContent(width, height, 0f)
                         scheduleResizeCommit(250) {
-                            binding.vSizePreviewer.updateLayoutParams {
-                                this.width = width
-                                this.height = height
-                            }
                             surfaceView.updateLayoutParams {
                                 this.width = width
                                 this.height = height
