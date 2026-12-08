@@ -12,6 +12,19 @@ private val LAUNCHER_PACKAGES = listOf(
 )
 
 /**
+ * Values adjusted in this session.
+ *
+ * The system process that stores the config only knows the fields of the build
+ * it was started with, so a freshly added setting would be dropped on its way
+ * back and the launcher would keep the old value until a reboot. Keeping the
+ * last choice here lets it reach the launcher immediately.
+ */
+object GestureTuning {
+    var upPercent: Int? = null
+    var sidePercent: Int? = null
+}
+
+/**
  * Pushes the live settings to the launcher process.
  *
  * The launcher is not the module itself, so the values it needs for the corner
@@ -28,8 +41,8 @@ fun Context.pushLauncherConfig() {
         putExtra(HookLauncher.EXTRA_HOOK_POPUP, live.hookLauncher.hookPopup)
         putExtra(HookLauncher.EXTRA_HOOK_TRANSIENT_TASKBAR, live.hookLauncher.hookTransientTaskbar)
         putExtra(HookLauncher.EXTRA_DROP_CORNER, live.dropCorner)
-        putExtra(HookLauncher.EXTRA_GESTURE_UP, live.gestureUpPercent)
-        putExtra(HookLauncher.EXTRA_GESTURE_SIDE, live.gestureSidePercent)
+        putExtra(HookLauncher.EXTRA_GESTURE_UP, GestureTuning.upPercent ?: live.gestureUpPercent)
+        putExtra(HookLauncher.EXTRA_GESTURE_SIDE, GestureTuning.sidePercent ?: live.gestureSidePercent)
     }
 
     LAUNCHER_PACKAGES.forEach { pkg ->

@@ -16,6 +16,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
 import com.buildsession.betterYAMF.R
 import com.buildsession.betterYAMF.common.ConfigStore
+import com.buildsession.betterYAMF.common.GestureTuning
 import com.buildsession.betterYAMF.common.pushLauncherConfig
 import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.databinding.ActivitySettingBinding
@@ -151,6 +152,7 @@ class SettingActivity : AppCompatActivity() {
             sliderGestureUp.addOnChangeListener { _, value, fromUser ->
                 if (!fromUser) return@addOnChangeListener
                 tvGestureUpValue.text = "${value.toInt()}%"
+                GestureTuning.upPercent = value.toInt()
                 ConfigStore.update { it.gestureUpPercent = value.toInt() }
                 pushLauncherConfig()
             }
@@ -158,6 +160,7 @@ class SettingActivity : AppCompatActivity() {
             sliderGestureSide.addOnChangeListener { _, value, fromUser ->
                 if (!fromUser) return@addOnChangeListener
                 tvGestureSideValue.text = "${value.toInt()}%"
+                GestureTuning.sidePercent = value.toInt()
                 ConfigStore.update { it.gestureSidePercent = value.toInt() }
                 pushLauncherConfig()
             }
