@@ -140,22 +140,28 @@ class AppWindow(
     private var isResize: Boolean = true
     private var orientation = 0
     /**
-     * Resize work for the next frame. Touch samples arrive faster than the
-     * display refreshes, so applying every one of them made the window shake.
+     * Resizing a window that hosts a virtual display forces the app to lay
+     * itself out again, so doing it on every touch sample shakes. The drag only
+     * moves the preview; the real size is applied when the finger stops for a
+     * moment or is released.
      */
-    private var pendingResize: (() -> Unit)? = null
-    private var resizeFrameScheduled = false
+    private val resizeCommitHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pendingResizeCommit: (() -> Unit)? = null
+    private val resizeCommitRunnable = Runnable {
+        val action = pendingResizeCommit
+        pendingResizeCommit = null
+        runCatching { action?.invoke() }
+    }
 
-    private fun applyResizeNextFrame(block: () -> Unit) {
-        pendingResize = block
-        if (resizeFrameScheduled) return
-        resizeFrameScheduled = true
-        android.view.Choreographer.getInstance().postFrameCallback {
-            resizeFrameScheduled = false
-            val action = pendingResize
-            pendingResize = null
-            runCatching { action?.invoke() }
-        }
+    private fun scheduleResizeCommit(delayMs: Long, block: () -> Unit) {
+        pendingResizeCommit = block
+        resizeCommitHandler.removeCallbacks(resizeCommitRunnable)
+        resizeCommitHandler.postDelayed(resizeCommitRunnable, delayMs)
+    }
+
+    private fun cancelResizeCommit() {
+        pendingResizeCommit = null
+        resizeCommitHandler.removeCallbacks(resizeCommitRunnable)
     }
 
     private var params = WindowManager.LayoutParams()
@@ -1519,19 +1525,19 @@ class AppWindow(
 
                         val height = (beginHeight + offsetY).coerceIn(minHeight, metrics.heightPixels)
 
-                        applyResizeNextFrame {
+                        binding.vSizePreviewer.updateLayoutParams {
+                            this.width = width
+                            this.height = height
+                        }
+                        scheduleResizeCommit(250) {
                             binding.vSizePreviewer.updateLayoutParams {
                                 this.width = width
                                 this.height = height
                             }
-                            // The surface has to follow the finger, otherwise the
-                            // window keeps its width while x moves, which looks
-                            // exactly like the whole window sliding to the right.
                             surfaceView.updateLayoutParams {
                                 this.width = width
                                 this.height = height
                             }
-
                             // The window is positioned by this params object, not
                             // by the root's layout params.
                             params.x = (rightEdge - width).coerceAtLeast(0)
@@ -1542,6 +1548,7 @@ class AppWindow(
                     }
 
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        cancelResizeCommit()
                         binding.vSizePreviewer.post {
                             surfaceView.updateLayoutParams {
                                 width = binding.vSizePreviewer.width
@@ -1595,12 +1602,15 @@ class AppWindow(
                         val width = (beginWidth + offsetX.toInt()).coerceIn(minWidth, maxWidth)
                         val height = (beginHeight + offsetY.toInt()).coerceIn(minHeight, maxHeight)
 
-                        applyResizeNextFrame {
+                        binding.vSizePreviewer.updateLayoutParams {
+                            this.width = width
+                            this.height = height
+                        }
+                        scheduleResizeCommit(250) {
                             binding.vSizePreviewer.updateLayoutParams {
                                 this.width = width
                                 this.height = height
                             }
-                            // Same live behaviour as the left handle.
                             surfaceView.updateLayoutParams {
                                 this.width = width
                                 this.height = height
@@ -1608,6 +1618,7 @@ class AppWindow(
                         }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        cancelResizeCommit()
                         binding.vSizePreviewer.post {
                             surfaceView.updateLayoutParams {
                                 width = binding.vSizePreviewer.width
