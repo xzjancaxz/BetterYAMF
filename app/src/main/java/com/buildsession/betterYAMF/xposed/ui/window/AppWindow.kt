@@ -1548,6 +1548,7 @@ class AppWindow(
 
                         binding.vSizePreviewer.visibility = View.VISIBLE
                         binding.cvParent.strokeWidth = 0
+                        Log.d(TAG, "left down x=${params.x} w=${params.width} root=${binding.root.width} right=$rightEdge")
                     }
 
                     MotionEvent.ACTION_MOVE -> {
@@ -1558,6 +1559,7 @@ class AppWindow(
                             .coerceIn(minHeight, metrics.heightPixels)
 
                         binding.vSizePreviewer.translationX = (left - startWindowX).toFloat()
+                        Log.d(TAG, "left move raw=${event.rawX.toInt()} left=$left tx=${binding.vSizePreviewer.translationX} root=${binding.root.width}")
                         binding.vSizePreviewer.updateLayoutParams {
                             this.width = width
                             this.height = height
