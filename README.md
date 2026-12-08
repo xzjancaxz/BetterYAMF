@@ -1,5 +1,6 @@
-[![Build](https://github.com/E7G/BetterYAMF/actions/workflows/release.yml/badge.svg)](https://github.com/E7G/BetterYAMF/actions/workflows/release.yml)
-[![Latest release](https://img.shields.io/github/v/release/E7G/BetterYAMF?display_name=tag)](https://github.com/E7G/BetterYAMF/releases)
+[![Build](https://github.com/xzjancaxz/BetterYAMF/actions/workflows/release.yml/badge.svg)](https://github.com/xzjancaxz/BetterYAMF/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/xzjancaxz/BetterYAMF?display_name=tag)](https://github.com/xzjancaxz/BetterYAMF/releases)
+[![Changelog](https://img.shields.io/badge/changelog-v1.3.0-blue)](CHANGELOG.md)
 
 # BetterYAMF
 
@@ -22,6 +23,9 @@ A performance-focused fork of [reYAMF](https://github.com/JuanArton/reYAMF), wit
 - All reYAMF features are supported.
 
 ## My Changes
+- **1.3.0**: sidebar width and transparency now apply live, the bar can be dragged anywhere on screen, favourites are a two-column grid with a ten app limit, and the three dots open an embedded app picker with search.
+- **1.3.0**: the freeform gesture can drop into any of the four corners, and the height/sideways thresholds are adjustable in Settings.
+- **1.3.0**: resizing from the bottom-left corner keeps the right edge fixed, and the drag no longer re-lays out the app on every touch sample.
 - **Crash Fix**: Resolved `IllegalArgumentException` (View not attached to window manager) caused by accidental triggers of `ITaskStackListener`.
 - Use gesture to open float windows like HyperOS.
 - Operate float windows like HyperOS.
@@ -35,7 +39,7 @@ A performance-focused fork of [reYAMF](https://github.com/JuanArton/reYAMF), wit
 - Select Launcher3 or pixel launcher in LSP module working area.
 
 ## How to install
-- Grab the latest APK from the [releases section](https://github.com/E7G/BetterYAMF/releases)
+- Grab the latest APK from the [releases section](https://github.com/xzjancaxz/BetterYAMF/releases)
 - Install it
 - Enable module in LSPosed
 - Go to Accessibility Settings and enable BetterYAMF accessibility service
@@ -53,8 +57,8 @@ The tagged GitHub release uses the signed `release` variant.
 ## GitHub Actions release
 Push a version tag to build, test, sign, and publish an APK automatically:
 ```bash
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 The workflow also uploads the APK as a workflow artifact. Running it manually from
