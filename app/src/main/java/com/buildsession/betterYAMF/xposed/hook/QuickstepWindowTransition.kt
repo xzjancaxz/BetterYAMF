@@ -419,7 +419,6 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         release(s, restoreRecents = !commit)
         runCatching {
             val done = Runnable {
-                log(HookLauncher.TAG, "transition done commit=$commit handler=${handler != null} recents=${s.recents != null}")
                 if (commit) clearLauncherUi(s)
                 runCatching { handler?.let { XposedHelpers.callMethod(it, "reset") } }
                 if (commit && handler != null) runCatching {
@@ -428,7 +427,6 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
                     val container = runCatching {
                         XposedHelpers.getObjectField(handler, "mContainer")
                     }.getOrElse { findLauncherContainer(handler) }
-                    log(HookLauncher.TAG, "commit container=${container?.javaClass?.name}")
                     // The state class does not exist on every launcher. Keeping
                     // it in its own block means the overview cleanup below still
                     // runs, otherwise Recents stay on screen after the gesture.

@@ -208,7 +208,6 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                     gestureSidePercent = i.getIntExtra(EXTRA_GESTURE_SIDE, 35)
                                     gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
                                     gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
-                                    log(TAG, "config corner=$dropCorner")
                                 }
                                 app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
                                     `package` = "android"

@@ -1607,7 +1607,6 @@ class AppWindow(
                         // The preview rests over the untouched content.
                         placePreviewAtContent(beginContentWidth, beginContentHeight, 0f)
                         binding.cvParent.strokeWidth = 0
-                        Log.d(TAG, "left down x=$startWindowX w=${binding.root.width} right=$rightEdge")
                     }
 
                     MotionEvent.ACTION_MOVE -> {
@@ -1625,7 +1624,6 @@ class AppWindow(
                             this.width = width
                             this.height = height
                         }
-                        Log.d(TAG, "left move raw=${event.rawX.toInt()} left=$left w=$width root=${binding.root.width}")
                     }
 
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
