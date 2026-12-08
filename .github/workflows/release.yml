@@ -34,16 +34,25 @@ jobs:
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
 
+      # A fork without the release secrets must still be able to publish. The
+      # APK then keeps the debug certificate, which is also what the preview
+      # builds use, so it installs over a previous install without wiping data.
       - name: Decode release keystore
+        id: keystore
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
-          test -n "$RELEASE_KEYSTORE_BASE64"
-          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/betteryamf-release.keystore"
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/betteryamf-release.keystore"
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release keystore configured; the APK will be debug signed."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build, test and lint
         env:
-          RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/betteryamf-release.keystore
+          RELEASE_KEYSTORE_PATH: ${{ steps.keystore.outputs.available == 'true' && format('{0}/betteryamf-release.keystore', runner.temp) || '' }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
@@ -52,7 +61,25 @@ jobs:
       - name: Prepare APK
         run: |
           mkdir -p release
-          cp app/build/outputs/apk/release/app-release.apk "release/BetterYAMF-${GITHUB_REF_NAME}.apk"
+          OUT="release/BetterYAMF-${GITHUB_REF_NAME}.apk"
+          SRC="app/build/outputs/apk/release/app-release.apk"
+          [ -f "$SRC" ] || SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
+
+          BT="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)"
+          if "$BT/apksigner" verify "$SRC" >/dev/null 2>&1; then
+            cp "$SRC" "$OUT"
+          else
+            KS="$HOME/.android/debug.keystore"
+            if [ ! -f "$KS" ]; then
+              keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
+                -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            "$BT/zipalign" -f -p 4 "$SRC" "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+              --ks-key-alias androiddebugkey --out "$OUT" "$RUNNER_TEMP/aligned.apk"
+          fi
+          "$BT/apksigner" verify --print-certs "$OUT" | head -5
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
