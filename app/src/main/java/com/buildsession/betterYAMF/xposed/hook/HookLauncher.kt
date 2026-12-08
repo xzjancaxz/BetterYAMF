@@ -273,9 +273,10 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             val dy = correctedY - mStartY
                             val towardX = if (dropCorner == 1 || dropCorner == 3) -dx else dx
                             val towardY = if (dropCorner >= 2) -dy else dy
-                            val cornerIntent = towardX > mScreenWidth * .025f ||
-                                towardY > mScreenHeight * .06f
-                            val allowClaim = paused || cornerIntent || progress >= .08f
+                            // Wait until the swipe is clearly under way: about a
+                            // sixth of the screen. Before this it fired on the
+                            // slightest movement, which felt twitchy.
+                            val allowClaim = paused || progress >= .25f
                             nativeTransition.update(
                                 progress,
                                 correctedX - mStartX,
