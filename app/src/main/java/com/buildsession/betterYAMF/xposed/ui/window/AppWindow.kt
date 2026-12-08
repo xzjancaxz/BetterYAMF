@@ -593,6 +593,7 @@ class AppWindow(
         })
 
         rightResize(binding.ibRightResize)
+        leftResize(binding.ibLeftResize)
 
         surfaceView.setOnTouchListener(surfaceOnTouchListener)
         surfaceView.setOnGenericMotionListener(surfaceOnGenericMotionListener)
@@ -926,6 +927,7 @@ class AppWindow(
             binding.ibMinimize.imageTintList = ColorStateList.valueOf(onNavigationBar)
             binding.ibFullscreen.imageTintList = ColorStateList.valueOf(onNavigationBar)
             binding.ibRightResize.imageTintList = ColorStateList.valueOf(onNavigationBar)
+            binding.ibLeftResize.imageTintList = ColorStateList.valueOf(onNavigationBar)
         }
     }
 
@@ -1456,6 +1458,72 @@ class AppWindow(
         val diagonalPixels = sqrt(widthSqr + heightSqr)
 
         return floor(diagonalPixels / screenSizeInInches).toInt()
+    }
+
+    /**
+     * Same resize behaviour as the right handle, but the window grows towards
+     * the left so its right edge stays where it is.
+     */
+    private fun leftResize(ibResize: ImageButton) {
+        ibResize.setOnTouchListener(object : View.OnTouchListener {
+            var beginX = 0F
+            var beginY = 0F
+            var beginWidth = 0
+            var beginHeight = 0
+            var beginParamsX = 0
+
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        beginX = event.rawX
+                        beginY = event.rawY
+                        beginParamsX =
+                            (binding.root.layoutParams as WindowManager.LayoutParams).x
+                        binding.vSizePreviewer.layoutParams.let {
+                            beginWidth = it.width
+                            beginHeight = it.height
+                        }
+                        binding.vSizePreviewer.visibility = View.VISIBLE
+                        binding.cvParent.strokeWidth = 0
+                    }
+
+                    MotionEvent.ACTION_MOVE -> {
+                        val grow = (beginX - event.rawX).toInt()
+                        val offsetY = (event.rawY - beginY).toInt()
+                        val metrics = context.resources.displayMetrics
+                        val minWidth = 180.dpToPx().toInt()
+                        val minHeight = 220.dpToPx().toInt()
+                        val maxWidth = (metrics.widthPixels - beginParamsX.coerceAtLeast(0))
+                            .coerceAtLeast(minWidth)
+                        val width = (beginWidth + grow).coerceIn(minWidth, maxWidth)
+
+                        binding.vSizePreviewer.updateLayoutParams {
+                            this.width = width
+                            height = (beginHeight + offsetY).coerceIn(minHeight, metrics.heightPixels)
+                        }
+
+                        val lp = binding.root.layoutParams as WindowManager.LayoutParams
+                        lp.x = (beginParamsX + (beginWidth - width)).coerceAtLeast(0)
+                        runCatching { Instances.windowManager.updateViewLayout(binding.root, lp) }
+                    }
+
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        binding.vSizePreviewer.post {
+                            surfaceView.updateLayoutParams {
+                                width = binding.vSizePreviewer.width
+                                height = binding.vSizePreviewer.height
+                            }
+                        }
+
+                        binding.vSizePreviewer.visibility = View.GONE
+                        moveToTopIfNeed(event)
+                        binding.cvParent.strokeWidth = 2.dpToPx().toInt()
+                        keepInScreen()
+                    }
+                }
+                return true
+            }
+        })
     }
 
     private fun rightResize(ibResize: ImageButton) {

@@ -352,6 +352,18 @@
     </com.google.android.material.card.MaterialCardView>
 
     <ImageButton
+        android:id="@+id/ibLeftResize"
+        android:layout_width="30dp"
+        android:layout_height="30dp"
+        android:background="@android:color/transparent"
+        android:contentDescription="@string/resize_desc"
+        android:elevation="10dp"
+        android:layout_marginStart="-10dp"
+        android:layout_marginBottom="-15dp"
+        app:layout_constraintBottom_toTopOf="@+id/rlBarControllerBottom"
+        app:layout_constraintStart_toStartOf="parent" />
+
+    <ImageButton
         android:id="@+id/ibRightResize"
         android:layout_width="30dp"
         android:layout_height="30dp"

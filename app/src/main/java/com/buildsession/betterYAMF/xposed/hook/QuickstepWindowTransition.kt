@@ -408,9 +408,19 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
                 runCatching { handler?.let { XposedHelpers.callMethod(it, "reset") } }
                 if (commit && handler != null) runCatching {
                     val container = XposedHelpers.getObjectField(handler, "mContainer")
-                    val manager = XposedHelpers.callMethod(container, "getStateManager")
-                    val state = XposedHelpers.findClass("com.android.launcher3.LauncherState", handler.javaClass.classLoader)
-                    XposedHelpers.callMethod(manager, "goToState", XposedHelpers.getStaticObjectField(state, "NORMAL"), false)
+                    // The state class does not exist on every launcher. Keeping
+                    // it in its own block means the overview cleanup below still
+                    // runs, otherwise Recents stay on screen after the gesture.
+                    runCatching {
+                        val manager = XposedHelpers.callMethod(container, "getStateManager")
+                        val state = XposedHelpers.findClass(
+                            "com.android.launcher3.LauncherState", handler.javaClass.classLoader
+                        )
+                        XposedHelpers.callMethod(
+                            manager, "goToState",
+                            XposedHelpers.getStaticObjectField(state, "NORMAL"), false
+                        )
+                    }
                     // goToState(NORMAL) is a no-op when the logical state is
                     // already NORMAL, even if gesture-owned properties are stale.
                     LauncherOverviewCleanup.finishHome(container, s.recents)
