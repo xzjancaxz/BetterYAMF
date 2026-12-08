@@ -17,7 +17,10 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.WindowManager
+import android.widget.Toast
 import android.widget.LinearLayout
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.constraintlayout.widget.ConstraintLayout
@@ -27,7 +30,7 @@ import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.GridLayoutManager
 import com.github.kyuubiran.ezxhelper.utils.runOnMainThread
 import com.juanarton.batterysense.batterymonitorservice.ServiceState
 import com.juanarton.batterysense.batterymonitorservice.setServiceState
@@ -37,9 +40,9 @@ import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.common.model.AppInfo
 import com.buildsession.betterYAMF.common.runMain
 import com.buildsession.betterYAMF.databinding.SidebarMenuLayoutBinding
+import com.buildsession.betterYAMF.manager.adapter.AppListAdapter
 import com.buildsession.betterYAMF.manager.adapter.SideBarAdapter
 import com.buildsession.betterYAMF.manager.adapter.VerticalSpaceItemDecoration
-import com.buildsession.betterYAMF.manager.applist.AppListWindow
 import com.buildsession.betterYAMF.manager.core.domain.repository.IReyamfRepository
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
 import com.buildsession.betterYAMF.xposed.IAppListCallback
@@ -77,6 +80,12 @@ class SidebarMenuService() : LifecycleService() {
     private var isShown = false
     private var cardBgColor: ColorStateList = ColorStateList.valueOf(Color.WHITE)
     private var openedAt = 0L
+
+    /* Everything shown in the embedded app picker. */
+    private var menuAppAdapter: AppListAdapter? = null
+    private val menuApps = mutableListOf<AppInfo>()
+    private var favoriteCount = 0
+
 
     private var colorString = "#FFFFFF"
 
@@ -165,6 +174,7 @@ class SidebarMenuService() : LifecycleService() {
                             }
                         }.toMutableList()
 
+                        favoriteCount = commonApps.size
                         rvAdapter.setData(commonApps)
                         rvAdapter.notifyDataSetChanged()
                         binding.rvSideBarMenu.scrollToPosition(0)
@@ -180,42 +190,14 @@ class SidebarMenuService() : LifecycleService() {
     private fun handleSidebar() {
 
         binding.ivExtraTool.setOnClickListener {
-            hideMenu()
-        }
-
-
-        binding.ivExtraTool.setOnClickListener {
-            animateAlpha(binding.cvExtraTool, 0f, 1f)
-
-            true
+            // The panel is the app picker now: tap toggles it, tap again closes.
+            if (binding.cvExtraTool.isVisible) hideExtraTool() else showExtraTool()
         }
 
         binding.root.setOnClickListener {
             // The touch that opened the menu can still arrive at the brand new
             // full screen window and close it straight away. Ignore it.
             if (SystemClock.uptimeMillis() - openedAt > 300) hideMenu()
-        }
-
-        binding.ibAppList.setOnClickListener {
-            runMain {
-                startService(Intent(this@SidebarMenuService, AppListWindow::class.java))
-            }
-            hideMenu()
-        }
-
-        binding.ibCurrentToWindow.setOnClickListener {
-            YAMFManagerProxy.currentToWindow()
-            hideMenu()
-        }
-
-        binding.ibKillSidebar.setOnClickListener {
-            try {
-                windowManager.removeView(binding.root)
-                stopSelf()
-            } catch (e: Exception) {
-                Log.d("reYAMF", "Sidebar killed")
-            }
-            setServiceState(this, ServiceState.STOPPED)
         }
 
         binding.root.addOnLayoutChangeListener {  _, _, _, _, _, _, _, _, _ ->
@@ -263,8 +245,42 @@ class SidebarMenuService() : LifecycleService() {
 
         rvAdapter = SideBarAdapter(clickListener, arrayListOf(), longClickListener)
 
-        binding.rvSideBarMenu.layoutManager = LinearLayoutManager(this@SidebarMenuService)
+        // Two parallel columns, ten favorites, no scrolling.
+        binding.rvSideBarMenu.layoutManager = GridLayoutManager(this@SidebarMenuService, 2)
         binding.rvSideBarMenu.adapter = rvAdapter
+
+        // The embedded app picker in the extra tool card.
+        val menuClick: (AppInfo) -> Unit = {
+            hideExtraTool()
+            hideMenu()
+            // The service dies with the menu and takes its lifecycle scope, so
+            // the launch runs on the main handler instead.
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                YAMFManagerProxy.createWindowUserspace(it)
+            }, 200)
+        }
+
+        val menuLongClick: (AppInfo) -> Unit = {
+            if (favoriteCount >= 10) {
+                Toast.makeText(this, getString(R.string.favorites_full), Toast.LENGTH_SHORT).show()
+            } else {
+                CoroutineScope(Dispatchers.IO).launch { iReyamfRepository.insertAppInfo(it) }
+                vibratePhone(this)
+                Toast.makeText(this, getString(R.string.app_added_to_sidebar), Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        menuAppAdapter = AppListAdapter(menuClick, arrayListOf(), menuLongClick)
+        binding.rvMenuApps.layoutManager = GridLayoutManager(this@SidebarMenuService, 4)
+        binding.rvMenuApps.adapter = menuAppAdapter
+
+        binding.etMenuSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(text: CharSequence?, a: Int, b: Int, c: Int) {}
+
+            override fun onTextChanged(text: CharSequence?, a: Int, b: Int, c: Int) {}
+
+            override fun afterTextChanged(text: Editable?) = applyMenuAppFilter()
+        })
         binding.rvSideBarMenu.isVerticalScrollBarEnabled = false
 
         if (binding.rvSideBarMenu.itemDecorationCount == 0) {
@@ -291,8 +307,8 @@ class SidebarMenuService() : LifecycleService() {
 
             animateResize(
                 binding.cvSideBarMenu,
-                3.dpToPx().toInt(), 70.dpToPx().toInt(),
-                75.dpToPx().toInt(), 350.dpToPx().toInt(), this@SidebarMenuService
+                3.dpToPx().toInt(), 130.dpToPx().toInt(),
+                75.dpToPx().toInt(), 420.dpToPx().toInt(), this@SidebarMenuService
             ) {
                 binding.sideBarMenu.visibility = View.VISIBLE
                 animateAlpha(binding.rvSideBarMenu, 0F, 1F)
@@ -303,6 +319,7 @@ class SidebarMenuService() : LifecycleService() {
 
     private fun hideMenu() {
         isShown = false
+        setWindowFocusable(false)
         vibratePhone(this)
         binding.root.elevation = 0.dpToPx()
 
@@ -312,8 +329,8 @@ class SidebarMenuService() : LifecycleService() {
             animateAlpha(binding.cvExtraTool, 1f, 0f) {
                 animateResize(
                     binding.cvSideBarMenu,
-                    70.dpToPx().toInt(), 3.dpToPx().toInt(),
-                    350.dpToPx().toInt(), 75.dpToPx().toInt(), this
+                    130.dpToPx().toInt(), 3.dpToPx().toInt(),
+                    420.dpToPx().toInt(), 75.dpToPx().toInt(), this
                 ) {
                     binding.sideBarMenu.visibility = View.GONE
                     binding.cvSideBarMenu.setCardBackgroundColor(colorString.toColorInt())
@@ -327,8 +344,8 @@ class SidebarMenuService() : LifecycleService() {
         } else {
             animateResize(
                 binding.cvSideBarMenu,
-                70.dpToPx().toInt(), 3.dpToPx().toInt(),
-                350.dpToPx().toInt(), 75.dpToPx().toInt(), this
+                130.dpToPx().toInt(), 3.dpToPx().toInt(),
+                420.dpToPx().toInt(), 75.dpToPx().toInt(), this
             ) {
                 binding.sideBarMenu.visibility = View.GONE
                 binding.cvSideBarMenu.setCardBackgroundColor(colorString.toColorInt())
@@ -339,6 +356,63 @@ class SidebarMenuService() : LifecycleService() {
                 stopService()
             }
         }
+    }
+
+    private fun showExtraTool() {
+        // The search box needs keyboard input, so the overlay has to accept
+        // focus while the picker is open.
+        setWindowFocusable(true)
+        binding.etMenuSearch.setText("")
+        animateAlpha(binding.cvExtraTool, 0f, 1f)
+        loadMenuApps()
+    }
+
+    private fun hideExtraTool() {
+        setWindowFocusable(false)
+        animateAlpha(binding.cvExtraTool, 1f, 0f)
+    }
+
+    private fun setWindowFocusable(focusable: Boolean) {
+        runCatching {
+            if (focusable) {
+                params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            } else {
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            }
+            windowManager.updateViewLayout(binding.root, params)
+        }
+    }
+
+    private fun loadMenuApps() {
+        val received = mutableListOf<AppInfo>()
+        YAMFManagerProxy.getAppListAsync(object : IAppListCallback.Stub() {
+            override fun onAppListReceived(appList: MutableList<AppInfo>) {
+                received.addAll(appList)
+            }
+
+            override fun onAppListFinished() {
+                runMain {
+                    synchronized(menuApps) {
+                        menuApps.clear()
+                        menuApps.addAll(received)
+                    }
+                    applyMenuAppFilter()
+                }
+            }
+        })
+    }
+
+    private fun applyMenuAppFilter() {
+        val query = binding.etMenuSearch.text.toString().trim().lowercase()
+        val pm = packageManager
+        val apps = synchronized(menuApps) { menuApps.toList() }
+        val filtered = if (query.isEmpty()) apps else apps.filter { app ->
+            runCatching {
+                app.activityInfo.loadLabel(pm).toString().lowercase().contains(query)
+            }.getOrDefault(false)
+        }
+        menuAppAdapter?.setData(filtered)
+        menuAppAdapter?.notifyDataSetChanged()
     }
 
     private fun getSidebarApp() {
