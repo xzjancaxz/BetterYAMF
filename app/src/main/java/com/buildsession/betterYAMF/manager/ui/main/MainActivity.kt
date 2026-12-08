@@ -205,34 +205,6 @@ class MainActivity : AppCompatActivity() {
     /** Pushes the current settings straight to the launcher process. */
     private fun notifyLauncher() = pushLauncherConfig()
 
-    /** Pushes the current settings straight to the launcher process. */
-    private fun notifyLauncher() = pushLauncherConfig()
-
-    private fun cornerLabel(corner: Int): String = getString(
-        when (corner) {
-            1 -> R.string.corner_top_left
-            2 -> R.string.corner_bottom_right
-            3 -> R.string.corner_bottom_left
-            else -> R.string.corner_top_right
-        }
-    )
-
-    /** Pushes the new slider values to the running bar instead of restarting it. */
-    private fun applySidebarConfigLive() {
-        if (!config.enableSidebar) return
-        val intent = Intent(this, SidebarService::class.java)
-            .setAction(SidebarService.ACTION_APPLY_CONFIG)
-            .putExtra(SidebarService.EXTRA_WIDTH, config.sidebarWidth)
-            .putExtra(SidebarService.EXTRA_TRANSPARENCY, config.sidebarTransparency)
-        runCatching { startService(intent) }
-    }
-
-    private val LAUNCHER_PACKAGES = listOf(
-        "com.motorola.launcher3",
-        "com.android.launcher3",
-        "com.google.android.apps.nexuslauncher"
-    )
-
     private fun launchSidebar(action: String) {
         startService(Intent(this, SidebarService::class.java))
     }
