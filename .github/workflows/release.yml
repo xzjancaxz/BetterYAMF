@@ -93,11 +93,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Release notes come from CHANGELOG.md. --generate-notes only lists
+          # commits, and for a first tag there is no previous release to
+          # compare against, so the release ended up with an empty body.
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v ver="$VERSION" '
+            $0 ~ "^## " ver "$" { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+
+          if [ -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "Publishing the CHANGELOG entry for $VERSION."
+            NOTES=(--notes-file "$RUNNER_TEMP/notes.md")
+          else
+            echo "No CHANGELOG entry for $VERSION; falling back to generated notes."
+            NOTES=(--generate-notes)
+          fi
+
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/*.apk --clobber
+            if [ -s "$RUNNER_TEMP/notes.md" ]; then
+              gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+            fi
           else
             gh release create "$GITHUB_REF_NAME" release/*.apk \
               --verify-tag \
               --title "BetterYAMF $GITHUB_REF_NAME" \
-              --generate-notes
+              "${NOTES[@]}"
           fi
