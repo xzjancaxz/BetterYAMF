@@ -58,6 +58,7 @@ import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import java.lang.reflect.Proxy
+import kotlin.math.hypot
 import kotlin.math.min
 
 
@@ -275,7 +276,11 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             val towardY = if (dropCorner >= 2) -dy else dy
                             val cornerIntent = towardX > mScreenWidth * .025f ||
                                 towardY > mScreenHeight * .06f
-                            val allowClaim = paused || (progress >= .08f && cornerIntent)
+                            val travelled = hypot(
+                                correctedX - mStartX, correctedY - mStartY
+                            ) > mScreenHeight * .05f
+                            val allowClaim = paused ||
+                                (progress >= .08f && cornerIntent) || travelled
                             nativeTransition.update(
                                 progress,
                                 correctedX - mStartX,
@@ -296,8 +301,13 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 (upward / (mScreenHeight * .60f)).coerceIn(0f, 1f),
                                 correctedX - mStartX, false, correctedX, correctedY
                             )
+                            // Releasing inside the painted zone is the clearest
+                            // possible signal, whatever the corner.
+                            val insideZone = mDropZoneRect.contains(
+                                correctedX.toInt(), correctedY.toInt()
+                            )
                             nativeTransition.setCommit(
-                                nativeTransition.canCommit(
+                                insideZone || nativeTransition.canCommit(
                                     correctedX - mStartX, upward,
                                     event.eventTime - mGestureDownTime
                                 )
