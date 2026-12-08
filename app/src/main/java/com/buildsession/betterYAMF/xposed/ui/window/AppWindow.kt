@@ -139,6 +139,25 @@ class AppWindow(
     private var originalHeight: Int = 0
     private var isResize: Boolean = true
     private var orientation = 0
+    /**
+     * Resize work for the next frame. Touch samples arrive faster than the
+     * display refreshes, so applying every one of them made the window shake.
+     */
+    private var pendingResize: (() -> Unit)? = null
+    private var resizeFrameScheduled = false
+
+    private fun applyResizeNextFrame(block: () -> Unit) {
+        pendingResize = block
+        if (resizeFrameScheduled) return
+        resizeFrameScheduled = true
+        android.view.Choreographer.getInstance().postFrameCallback {
+            resizeFrameScheduled = false
+            val action = pendingResize
+            pendingResize = null
+            runCatching { action?.invoke() }
+        }
+    }
+
     private var params = WindowManager.LayoutParams()
     private var paramsBg = WindowManager.LayoutParams()
     private var keepInScreenAnimator: ValueAnimator? = null
@@ -1500,24 +1519,25 @@ class AppWindow(
 
                         val height = (beginHeight + offsetY).coerceIn(minHeight, metrics.heightPixels)
 
-                        binding.vSizePreviewer.updateLayoutParams {
-                            this.width = width
-                            this.height = height
-                        }
+                        applyResizeNextFrame {
+                            binding.vSizePreviewer.updateLayoutParams {
+                                this.width = width
+                                this.height = height
+                            }
+                            // The surface has to follow the finger, otherwise the
+                            // window keeps its width while x moves, which looks
+                            // exactly like the whole window sliding to the right.
+                            surfaceView.updateLayoutParams {
+                                this.width = width
+                                this.height = height
+                            }
 
-                        // The surface has to follow the finger, otherwise the
-                        // window keeps its width while x moves, which looks
-                        // exactly like the whole window sliding to the right.
-                        surfaceView.updateLayoutParams {
-                            this.width = width
-                            this.height = height
-                        }
-
-                        // The window is positioned by this params object, not
-                        // by the root's layout params.
-                        params.x = (rightEdge - width).coerceAtLeast(0)
-                        runCatching {
-                            Instances.windowManager.updateViewLayout(binding.root, params)
+                            // The window is positioned by this params object, not
+                            // by the root's layout params.
+                            params.x = (rightEdge - width).coerceAtLeast(0)
+                            runCatching {
+                                Instances.windowManager.updateViewLayout(binding.root, params)
+                            }
                         }
                     }
 
@@ -1572,9 +1592,19 @@ class AppWindow(
                             .coerceAtLeast(minWidth)
                         val maxHeight = (metrics.heightPixels - params.y.coerceAtLeast(0))
                             .coerceAtLeast(minHeight)
-                        binding.vSizePreviewer.updateLayoutParams {
-                            width = (beginWidth + offsetX.toInt()).coerceIn(minWidth, maxWidth)
-                            height = (beginHeight + offsetY.toInt()).coerceIn(minHeight, maxHeight)
+                        val width = (beginWidth + offsetX.toInt()).coerceIn(minWidth, maxWidth)
+                        val height = (beginHeight + offsetY.toInt()).coerceIn(minHeight, maxHeight)
+
+                        applyResizeNextFrame {
+                            binding.vSizePreviewer.updateLayoutParams {
+                                this.width = width
+                                this.height = height
+                            }
+                            // Same live behaviour as the left handle.
+                            surfaceView.updateLayoutParams {
+                                this.width = width
+                                this.height = height
+                            }
                         }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
