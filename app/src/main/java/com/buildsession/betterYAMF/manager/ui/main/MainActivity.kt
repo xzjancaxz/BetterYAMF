@@ -204,11 +204,14 @@ class MainActivity : AppCompatActivity() {
 
     /** Pushes the new slider values to the running bar instead of restarting it. */
     private fun applySidebarConfigLive() {
-        if (!config.enableSidebar) return
+        // The sliders save through ConfigStore, so this screen's own copy is
+        // stale; read the live values or the bar would get the previous ones.
+        val live = ConfigStore.read()
+        if (!live.enableSidebar) return
         val intent = Intent(this, SidebarService::class.java)
             .setAction(SidebarService.ACTION_APPLY_CONFIG)
-            .putExtra(SidebarService.EXTRA_WIDTH, config.sidebarWidth)
-            .putExtra(SidebarService.EXTRA_TRANSPARENCY, config.sidebarTransparency)
+            .putExtra(SidebarService.EXTRA_WIDTH, live.sidebarWidth)
+            .putExtra(SidebarService.EXTRA_TRANSPARENCY, live.sidebarTransparency)
         runCatching { startService(intent) }
     }
 

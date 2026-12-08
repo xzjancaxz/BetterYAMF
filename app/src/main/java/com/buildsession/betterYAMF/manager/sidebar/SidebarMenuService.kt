@@ -253,10 +253,12 @@ class SidebarMenuService() : LifecycleService() {
 
         val clickListener: (AppInfo) -> Unit = {
             hideMenu()
-            lifecycleScope.launch {
-                delay(200)
+            // The service dies together with the menu and takes its lifecycle
+            // scope with it, so the launch must not live in that scope: the
+            // coroutine was cancelled before the window call ran.
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 YAMFManagerProxy.createWindowUserspace(it)
-            }
+            }, 200)
         }
 
         rvAdapter = SideBarAdapter(clickListener, arrayListOf(), longClickListener)
