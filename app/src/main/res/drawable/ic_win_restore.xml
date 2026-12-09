@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Classic desktop control: two stacked squares (restore down). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M8,4h11v11h-3v-2h1V6H8V7H6V4z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M5,9h10v10H5zM7,11v6h6v-6z"
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd" />
+</vector>

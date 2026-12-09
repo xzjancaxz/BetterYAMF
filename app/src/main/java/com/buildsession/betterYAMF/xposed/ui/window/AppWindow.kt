@@ -461,10 +461,12 @@ class AppWindow(
             false
         }
 
-        binding.ibSuper.setOnClickListener {
-            isSuperShown = true
-            animateAlpha(binding.clSuperLayout, 0f, 1f)
-        }
+        // The dots are a drag handle only. The four window actions live in the
+        // header now, so there is nothing to expand here.
+        binding.ibBarMinimize.setOnClickListener { binding.ibMinimize.performClick() }
+        binding.ibBarCollapse.setOnClickListener { binding.ibCollapse.performClick() }
+        binding.ibBarFullscreen.setOnClickListener { binding.ibFullscreen.performClick() }
+        binding.ibBarClose.setOnClickListener { binding.ibClose.performClick() }
 
         binding.cvBarClickMask.setOnTouchListener(object : View.OnTouchListener {
              private var startRawY = 0f
@@ -707,6 +709,8 @@ class AppWindow(
             isSuperShown = false
             animateAlpha(binding.clSuperLayout, 1f, 0f)
         }
+
+        binding.clSuperLayout.visibility = View.GONE
 
         if (config.windowMode == 0) { // Virtual Display
             val initialWidth = config.defaultWindowWidth.dpToPx().toInt()

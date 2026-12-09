@@ -135,6 +135,9 @@
                 android:clipChildren="false"
                 android:clipToPadding="false">
 
+                <!-- The header keeps the full drag surface and gains the four
+                     window actions inline, two on each side of the dots. The
+                     dots no longer open the old expand panel. -->
                 <ImageButton
                     android:id="@+id/ibSuper"
                     android:layout_width="0dp"
@@ -147,6 +150,54 @@
                     app:layout_constraintEnd_toEndOf="parent"
                     app:layout_constraintStart_toStartOf="parent"
                     app:layout_constraintTop_toTopOf="parent" />
+
+                <ImageButton
+                    android:id="@+id/ibBarMinimize"
+                    android:layout_width="30dp"
+                    android:layout_height="28dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:padding="6dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_win_minimize"
+                    app:layout_constraintBottom_toBottomOf="@+id/ibSuper"
+                    app:layout_constraintStart_toStartOf="@+id/ibSuper"
+                    app:layout_constraintTop_toTopOf="@+id/ibSuper" />
+
+                <ImageButton
+                    android:id="@+id/ibBarCollapse"
+                    android:layout_width="30dp"
+                    android:layout_height="28dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:padding="6dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_win_restore"
+                    app:layout_constraintBottom_toBottomOf="@+id/ibSuper"
+                    app:layout_constraintStart_toEndOf="@+id/ibBarMinimize"
+                    app:layout_constraintTop_toTopOf="@+id/ibSuper" />
+
+                <ImageButton
+                    android:id="@+id/ibBarFullscreen"
+                    android:layout_width="30dp"
+                    android:layout_height="28dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:padding="6dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_win_maximize"
+                    app:layout_constraintBottom_toBottomOf="@+id/ibSuper"
+                    app:layout_constraintEnd_toStartOf="@+id/ibBarClose"
+                    app:layout_constraintTop_toTopOf="@+id/ibSuper" />
+
+                <ImageButton
+                    android:id="@+id/ibBarClose"
+                    android:layout_width="30dp"
+                    android:layout_height="28dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:padding="6dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_win_close"
+                    app:layout_constraintBottom_toBottomOf="@+id/ibSuper"
+                    app:layout_constraintEnd_toEndOf="@+id/ibSuper"
+                    app:layout_constraintTop_toTopOf="@+id/ibSuper" />
 
                 <SurfaceView
                     android:id="@+id/viewSurface"
