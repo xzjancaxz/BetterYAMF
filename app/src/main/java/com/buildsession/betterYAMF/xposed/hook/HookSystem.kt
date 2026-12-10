@@ -1,16 +1,19 @@
 package com.buildsession.betterYAMF.xposed.hook
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.IPackageManager
 import android.os.Build
+import com.buildsession.betterYAMF.BuildConfig
+import com.buildsession.betterYAMF.common.gson
+import com.buildsession.betterYAMF.xposed.services.UserService
+import com.buildsession.betterYAMF.xposed.services.YAMFManager
+import com.buildsession.betterYAMF.xposed.utils.Instances
+import com.buildsession.betterYAMF.xposed.utils.log
 import com.github.kyuubiran.ezxhelper.init.EzXHelperInit
 import com.github.kyuubiran.ezxhelper.utils.findMethod
 import com.github.kyuubiran.ezxhelper.utils.hookAfter
 import com.github.kyuubiran.ezxhelper.utils.hookBefore
-import com.buildsession.betterYAMF.common.gson
-import com.buildsession.betterYAMF.xposed.services.UserService
-import com.buildsession.betterYAMF.xposed.services.YAMFManager
-import com.buildsession.betterYAMF.xposed.utils.log
 import com.qauxv.util.Initiator
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.IXposedHookZygoteInit
@@ -26,16 +29,49 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
     companion object {
         private const val TAG = "reYAMF_HookSystem"
         private const val API_37 = 37
+
+        // The InputMonitor callback runs on every focus change. If mDisplayId is
+        // missing on a given ROM, log the first failure only instead of flooding
+        // the Xposed log on each requestFocus().
+        private var requestFocusErrorLogged = false
     }
 
     override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
-        EzXHelperInit.initZygote(startupParam)
+        // This runs in the zygote: an exception escaping here would break every
+        // process forked afterwards, so it must always be contained.
+        runCatching {
+            EzXHelperInit.initZygote(startupParam)
+        }.onFailure {
+            log(TAG, "EzXHelperInit.initZygote failed; hooks may miss helper state", it)
+        }
     }
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         if (lpparam.packageName != "android") return
-        EzXHelperInit.initHandleLoadPackage(lpparam)
-        Initiator.init(lpparam.classLoader)
+
+        // Last-resort safety net: hooks run inside system_server, where any
+        // uncaught Throwable can take the whole phone down. Each step below is
+        // already wrapped on its own, so one broken reflection lookup only
+        // disables that hook and never the remaining ones.
+        runCatching {
+            installSystemHooks(lpparam)
+        }.onFailure {
+            log(TAG, "Unexpected failure while installing system_server hooks; continuing", it)
+        }
+    }
+
+    private fun installSystemHooks(lpparam: XC_LoadPackage.LoadPackageParam) {
+        runCatching {
+            EzXHelperInit.initHandleLoadPackage(lpparam)
+        }.onFailure {
+            log(TAG, "EzXHelperInit.initHandleLoadPackage failed; continuing", it)
+        }
+
+        runCatching {
+            Initiator.init(lpparam.classLoader)
+        }.onFailure {
+            log(TAG, "Initiator.init failed; hidden-API helpers may be unavailable", it)
+        }
 
         // The UI fixes now contain only conservative config/icon handling and are safe on API 37.
         runCatching {
@@ -56,69 +92,122 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
             XposedBridge.log("$TAG: API ${Build.VERSION.SDK_INT}: safe legacy mode; native-freeform hooks disabled")
         }
 
-         var serviceManagerHook: XC_MethodHook.Unhook? = null
-         serviceManagerHook = findMethod("android.os.ServiceManager") {
-             name == "addService"
-         }.hookBefore { param ->
-             if (param.args[0] == "package") {
-                 serviceManagerHook?.unhook()
-                 val pms = param.args[1] as IPackageManager
-                 thread {
-                     runCatching {
-                         UserService.register(pms)
-                     }.onFailure {
-                         log(TAG, "UserService failed to start", it)
-                     }
-                 }
-             }
-         }
-
-         var activityManagerServiceSystemReadyHook: XC_MethodHook.Unhook? = null
-         activityManagerServiceSystemReadyHook = findMethod("com.android.server.am.ActivityManagerService") {
-            name == "systemReady"
-        }.hookAfter {
-            activityManagerServiceSystemReadyHook?.unhook()
-            YAMFManager.activityManagerService = it.thisObject
-            YAMFManager.systemReady()
-
-            // An older saved Smooth Native Freeform selection must not reactivate the unsafe API 37
-            // path. Persist VirtualDisplay mode before any window is opened.
-            if (Build.VERSION.SDK_INT >= API_37 && YAMFManager.config.windowMode != 0) {
-                YAMFManager.config.windowMode = 0
+        var serviceManagerHook: XC_MethodHook.Unhook? = null
+        runCatching {
+            serviceManagerHook = findMethod("android.os.ServiceManager") {
+                name == "addService"
+            }.hookBefore { param ->
                 runCatching {
-                    YAMFManager.configFile.writeText(gson.toJson(YAMFManager.config))
-                }.onFailure { error ->
-                    log(TAG, "Unable to persist API 37 safe legacy mode", error)
+                    if (param.args.getOrNull(0) != "package") return@runCatching
+
+                    // addService(String, IBinder): args[1] is normally the local
+                    // PackageManagerService instance, but it is not guaranteed to be
+                    // an IPackageManager (test/alternate services are not). The old
+                    // hard cast could throw inside system_server, so look it up safely.
+                    val pms = param.args.getOrNull(1) as? IPackageManager
+                    // "package" is registered exactly once during boot: drop the hook
+                    // now, even if the service object is unexpected.
+                    serviceManagerHook?.unhook()
+                    if (pms == null) {
+                        log(TAG, "ServiceManager.addService(\"package\") had an unexpected service object; UserService not started")
+                        return@runCatching
+                    }
+
+                    thread {
+                        runCatching {
+                            UserService.register(pms)
+                        }.onFailure {
+                            log(TAG, "UserService failed to start", it)
+                        }
+                    }
+                }.onFailure {
+                    log(TAG, "ServiceManager.addService hook failed; continuing", it)
                 }
             }
-
-            XposedBridge.log("$TAG: System ready, reYAMF services initialized.")
+        }.onFailure {
+            log(TAG, "Unable to hook ServiceManager.addService; UserService will not start", it)
         }
+
+        var activityManagerServiceSystemReadyHook: XC_MethodHook.Unhook? = null
+        runCatching {
+            activityManagerServiceSystemReadyHook = findMethod("com.android.server.am.ActivityManagerService") {
+                name == "systemReady"
+            }.hookAfter { param ->
+                // The whole callback is guarded: during AMS.systemReady() a throw
+                // means a boot loop, no matter how optional the failing step is.
+                runCatching {
+                    activityManagerServiceSystemReadyHook?.unhook()
+                    YAMFManager.activityManagerService = param.thisObject
+
+                    // YAMFManager.systemReady() includes Instances.init(): protect it
+                    // separately so a single missing service does not skip the rest of
+                    // this callback (version guard, API 37 safe mode, final log).
+                    val systemReadySucceeded = runCatching {
+                        YAMFManager.systemReady()
+                    }.onFailure {
+                        log(TAG, "YAMFManager.systemReady failed; continuing with degraded YAMF services", it)
+                    }.isSuccess
+
+                    // After Instances.init() (inside systemReady), warn if the app was
+                    // updated while system_server kept running the old injected code.
+                    warnIfInjectedVersionMismatch()
+
+                    // An older saved Smooth Native Freeform selection must not reactivate the unsafe API 37
+                    // path. Persist VirtualDisplay mode before any window is opened.
+                    if (systemReadySucceeded && Build.VERSION.SDK_INT >= API_37 && YAMFManager.config.windowMode != 0) {
+                        YAMFManager.config.windowMode = 0
+                        runCatching {
+                            YAMFManager.configFile.writeText(gson.toJson(YAMFManager.config))
+                        }.onFailure { error ->
+                            log(TAG, "Unable to persist API 37 safe legacy mode", error)
+                        }
+                    }
+
+                    XposedBridge.log("$TAG: System ready, reYAMF services initialized.")
+                }.onFailure {
+                    log(TAG, "ActivityManagerService.systemReady post-hook failed; continuing", it)
+                }
+            }
+        }.onFailure {
+            log(TAG, "Unable to hook ActivityManagerService.systemReady; YAMF services will not start", it)
+        }
+
         runCatching {
             findMethod("com.android.server.am.ActivityManagerService") {
                 name == "checkBroadcastFromSystem"
-            }.hookBefore {
-                val intent = it.args[0] as Intent
-                if (intent.action == HookLauncher.ACTION_RECEIVE_LAUNCHER_CONFIG)
-                    it.result = Unit
+            }.hookBefore { param ->
+                runCatching {
+                    // Keep the neutralization of the reYAMF-only launcher config
+                    // broadcast, but never assume args[0] is an Intent: a signature
+                    // change used to throw a ClassCastException inside system_server.
+                    val intent = param.args.getOrNull(0) as? Intent ?: return@runCatching
+                    if (intent.action == HookLauncher.ACTION_RECEIVE_LAUNCHER_CONFIG)
+                        param.result = Unit
+                }.onFailure {
+                    log(TAG, "ActivityManagerService checkBroadcastFromSystem hook failed", it)
+                }
             }
         }.onFailure {
-            log(TAG, "ActivityManagerService checkBroadcastFromSystem fail")
+            log(TAG, "Unable to hook ActivityManagerService.checkBroadcastFromSystem", it)
         }
 
         runCatching {
             findMethod("com.android.server.am.BroadcastController") {
                 name == "checkBroadcastFromSystem"
-            }.hookBefore {
-                val intent = it.args[0] as Intent
-                if (intent.action == HookLauncher.ACTION_RECEIVE_LAUNCHER_CONFIG)
-                    it.result = Unit
+            }.hookBefore { param ->
+                runCatching {
+                    val intent = param.args.getOrNull(0) as? Intent ?: return@runCatching
+                    if (intent.action == HookLauncher.ACTION_RECEIVE_LAUNCHER_CONFIG)
+                        param.result = Unit
+                }.onFailure {
+                    log(TAG, "BroadcastController checkBroadcastFromSystem hook failed", it)
+                }
             }
         }.onFailure {
-            log(TAG, "BroadcastController checkBroadcastFromSystem fail")
+            log(TAG, "Unable to hook BroadcastController.checkBroadcastFromSystem", it)
         }
 
-        try {
+        runCatching {
             val clazz = XposedHelpers.findClass(
                 "com.android.server.wm.InputMonitor",
                 lpparam.classLoader
@@ -131,14 +220,79 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
                 String::class.java,
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        val thisObject = param.thisObject
-                        val displayId = XposedHelpers.getIntField(thisObject, "mDisplayId")
-                        YAMFManager.onFocusedDisplayChanged(displayId)
+                        runCatching {
+                            val displayId = XposedHelpers.getIntField(param.thisObject, "mDisplayId")
+                            YAMFManager.onFocusedDisplayChanged(displayId)
+                        }.onFailure {
+                            if (!requestFocusErrorLogged) {
+                                requestFocusErrorLogged = true
+                                log(TAG, "InputMonitor.requestFocus pre-hook failed; focus tracking degraded (logged once)", it)
+                            }
+                        }
                     }
                 }
             )
-        } catch (e: Throwable) {
-            XposedBridge.log("[XposedHook] Error hooking requestFocus: ${e.message}")
+        }.onFailure {
+            log(TAG, "Unable to hook InputMonitor.requestFocus; focus tracking disabled", it)
+        }
+    }
+
+    /**
+     * Guards case (a) of audit section 2.3: the app is updated while system_server
+     * keeps running the previously injected module code. The comparison is made
+     * with the *installed* package (PackageManager), not with the module on disk,
+     * so no extra I/O happens during boot.
+     *
+     * A mismatch is only logged: hooking the old code is still better than
+     * aborting systemReady or leaving the system without YAMF services.
+     */
+    private fun warnIfInjectedVersionMismatch() {
+        val systemContext = runCatching {
+            if (Instances.isInitialized) {
+                Instances.systemContext
+            } else {
+                // Instances.init() threw halfway: fall back to the AMS context so the
+                // guard still runs. If even this fails, skip the check (never abort).
+                XposedHelpers.getObjectField(YAMFManager.activityManagerService, "mContext") as? Context
+            }
+        }.getOrNull()
+
+        if (systemContext == null) {
+            XposedBridge.log("$TAG: WARNING could not resolve the system context; skipping module version check")
+            return
+        }
+
+        runCatching {
+            // The installed side gives the real APK version. `PackageInfo.versionCode`
+            // is deprecated since API 28 and minSdk is 33, so `longVersionCode` is the
+            // safe accessor here; the injected side is compared against
+            // BuildConfig.VERSION_CODE, which this module generates (buildConfig = true,
+            // already exposed through IYAMFManager.getVersionCode()).
+            val packageInfo = systemContext.packageManager.getPackageInfo(BuildConfig.APPLICATION_ID, 0)
+            val installedVersionCode = packageInfo.longVersionCode
+            val installedVersionName = packageInfo.versionName
+            val injectedVersionCode = BuildConfig.VERSION_CODE.toLong()
+
+            // PackageManager exposes no build-time field, so BuildConfig.BUILD_TIME
+            // cannot be compared directly with the installed APK (it is only compiled
+            // into the injected code). It is logged for diagnosis; versionCode/versionName
+            // are the canonical mismatch signals and are bumped by CI on every release.
+            if (installedVersionCode != injectedVersionCode || installedVersionName != BuildConfig.VERSION_NAME) {
+                XposedBridge.log(
+                    "$TAG: WARNING module version mismatch: injected code is " +
+                        "${BuildConfig.VERSION_NAME} (code=$injectedVersionCode, buildTime=${BuildConfig.BUILD_TIME}) " +
+                        "but the installed app is $installedVersionName (code=$installedVersionCode, " +
+                        "lastUpdateTime=${packageInfo.lastUpdateTime}). The app was updated without " +
+                        "restarting system_server, so old hooks stay active until reboot; rebooting is recommended."
+                )
+            } else {
+                XposedBridge.log(
+                    "$TAG: module version check OK: injected ${BuildConfig.VERSION_NAME} " +
+                        "(code=$injectedVersionCode) matches the installed app"
+                )
+            }
+        }.onFailure {
+            XposedBridge.log("$TAG: WARNING module version check failed; continuing: ${it.message}")
         }
     }
 }

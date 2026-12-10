@@ -46,8 +46,18 @@ object Instances {
     val systemUiContext: Context
         get() = activityManagerService.getObjectAs("mUiContext")
 
+    // Set only once every service reference above has been populated. If init()
+    // throws halfway (a hidden field/service is missing) the object is left in a
+    // partial state: callers must check this flag instead of touching a lateinit
+    // property and turning a recovery path into another exception.
+    @Volatile
+    private var initialized = false
+    val isInitialized: Boolean
+        get() = initialized
+
 
     fun init(activityManagerService: Any) {
+        initialized = false
         Instances.activityManagerService = activityManagerService
         systemContext = activityManagerService.getObjectAs("mContext")
         windowManager = systemContext.getSystemService(WindowManager::class.java)
@@ -62,5 +72,6 @@ object Instances {
         iPackageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
         iStatusBarService =
             IStatusBarService.Stub.asInterface(ServiceManager.getService("statusbar"))
+        initialized = true
     }
 }

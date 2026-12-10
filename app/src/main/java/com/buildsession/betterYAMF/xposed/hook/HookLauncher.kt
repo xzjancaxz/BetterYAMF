@@ -474,22 +474,32 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
             ), "getEnabledShortcuts", object : XC_MethodHook() {
                 @SuppressLint("UseCompatLoadingForDrawables")
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    val taskView = param.args[0] as View
-                    val shortcuts = param.result as MutableList<Any>
-                    val itemInfo = XposedHelpers.getObjectField(shortcuts[0], "mItemInfo")
+                    val taskView = param.args.getOrNull(0) as? View ?: return
+                    val shortcuts = param.result as? MutableList<Any> ?: return
+                    val firstShortcut = shortcuts.firstOrNull() ?: return
+                    val itemInfo = runCatching {
+                        XposedHelpers.getObjectField(firstShortcut, "mItemInfo")
+                    }.getOrNull() ?: return
 
-                    var task: Any = Unit
+                    var task: Any? = null
 
                     runCatching {
                         task = XposedHelpers.callMethod(taskView, "getTask")
                     }.onFailure {
-                        val taskContainers = XposedHelpers.getObjectField(taskView, "taskContainers") as List<*>
-                        val firstContainer = taskContainers[0]
-                        task = XposedHelpers.getObjectField(firstContainer, "task")
+                        val taskContainers = runCatching {
+                            XposedHelpers.getObjectField(taskView, "taskContainers") as? List<*>
+                        }.getOrNull()
+                        val firstContainer = taskContainers?.firstOrNull()
+                        if (firstContainer != null) {
+                            task = runCatching {
+                                XposedHelpers.getObjectField(firstContainer, "task")
+                            }.getOrNull()
+                        }
                     }
+                    val resolvedTask = task ?: return
 
                     val activity = taskView.context
-                    val key = XposedHelpers.getObjectField(task, "key")
+                    val key = XposedHelpers.getObjectField(resolvedTask, "key")
                     val taskId = XposedHelpers.getIntField(key, "id")
 
                     val userId = XposedHelpers.getIntField(key, "userId")
@@ -606,7 +616,11 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
             if (epoch != mDropZoneEpoch) return@post
             scheduleDropZoneWatchdog(epoch)
             if (mDropZoneView != null) return@post
-            val wm = context.getSystemService(android.content.Context.WINDOW_SERVICE) as WindowManager
+            val wm = context.getSystemService(android.content.Context.WINDOW_SERVICE) as? WindowManager
+            if (wm == null) {
+                mDropZoneShowRequested = false
+                return@post
+            }
             val view = WindowDropZoneView(context)
             view.corner = dropCorner
             view.alpha = 0f
@@ -638,7 +652,10 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     .setDuration(180L)
                     .setInterpolator(android.view.animation.PathInterpolator(.16f, .84f, .24f, 1f))
                     .start()
-            }.onFailure { log(TAG, "Unable to show window drop zone", it) }
+            }.onFailure {
+                mDropZoneShowRequested = false
+                log(TAG, "Unable to show window drop zone", it)
+            }
         }
     }
 

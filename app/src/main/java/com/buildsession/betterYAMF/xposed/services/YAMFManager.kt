@@ -51,6 +51,9 @@ import de.robv.android.xposed.XposedHelpers
 import rikka.hidden.compat.ActivityManagerApis
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 
 object YAMFManager : IYAMFManager.Stub() {
@@ -79,18 +82,38 @@ object YAMFManager : IYAMFManager.Stub() {
         "com.google.android.apps.nexuslauncher"
     )
 
-    val windowList = mutableListOf<Int>()
-    private val activeWindows = mutableMapOf<Int, AppWindow>()
-    val smoothFreeformTasks = mutableSetOf<Int>()
-    val smoothFreeformBounds = mutableMapOf<Int, android.graphics.Rect>()
-    val pendingSmoothFreeformApps = mutableSetOf<ComponentName>()
+    /**
+     * Identity of a floating window, used as the key of [windowList] and
+     * [activeWindows]. It is always negative, so it can never collide with a
+     * real display id (which is >= 0). Keying by display id broke smooth
+     * freeform: every smooth window reports displayId 0, so the second one
+     * overwrote the first in the map.
+     */
+    private val nextWindowId = AtomicInteger(-1)
+    val windowList: MutableList<Int> = Collections.synchronizedList(mutableListOf<Int>())
+    private val activeWindows = ConcurrentHashMap<Int, AppWindow>()
+    val smoothFreeformTasks = ConcurrentHashMap.newKeySet<Int>()
+    val smoothFreeformBounds = ConcurrentHashMap<Int, android.graphics.Rect>()
+    val pendingSmoothFreeformApps = ConcurrentHashMap.newKeySet<ComponentName>()
     lateinit var config: Config
     val configFile = File("/data/system/BetterYAMF.json")
+    @Volatile
     private var openWindowCount = 0
-    private val iOpenCountListenerSet = mutableSetOf<IOpenCountListener>()
+    private val iOpenCountListenerSet = ConcurrentHashMap.newKeySet<IOpenCountListener>()
     lateinit var activityManagerService: Any
     var currentDisplayId = 0
         private set
+
+    /**
+     * Reserves a unique window id for one [AppWindow]. Ids are negative on
+     * purpose: a display id is always >= 0, so a window id can never be
+     * mistaken for a display id.
+     */
+    fun allocateWindowId(): Int = nextWindowId.getAndDecrement()
+
+    /** True when [displayId] belongs to a window currently managed by YAMF. */
+    fun isManagedDisplay(displayId: Int): Boolean =
+        activeWindows.values.any { it.displayId == displayId }
 
     private const val WINDOWING_MODE_FULLSCREEN = 1
     private const val WINDOWING_MODE_FREEFORM = 5
@@ -221,8 +244,10 @@ object YAMFManager : IYAMFManager.Stub() {
 
     fun addWindow(id: Int, window: AppWindow) {
         val isNew = activeWindows.put(id, window) == null
-        windowList.remove(id)
-        windowList.add(0, id)
+        synchronized(windowList) {
+            windowList.remove(id)
+            windowList.add(0, id)
+        }
         openWindowCount = activeWindows.size
 
         if (!isTaskStackListenerRegistered) {
@@ -240,20 +265,28 @@ object YAMFManager : IYAMFManager.Stub() {
     }
 
     private fun notifyOpenCountChanged() {
+        val listeners = iOpenCountListenerSet.toList()
+        if (listeners.isEmpty()) return
         val toRemove = mutableSetOf<IOpenCountListener>()
-        iOpenCountListenerSet.forEach {
+        listeners.forEach { listener ->
             runCatching {
-                it.onUpdate(openWindowCount)
-            }.onFailure { _ ->
-                toRemove.add(it)
+                listener.onUpdate(openWindowCount)
+            }.onFailure {
+                // A dead binder must not stop the other listeners, and must
+                // not be retried forever: drop it after the first failure.
+                toRemove.add(listener)
             }
         }
-        iOpenCountListenerSet.removeAll(toRemove)
+        if (toRemove.isNotEmpty()) {
+            iOpenCountListenerSet.removeAll(toRemove)
+        }
     }
 
     fun removeWindow(id: Int) {
         if (activeWindows.remove(id) == null) return
-        windowList.remove(id)
+        synchronized(windowList) {
+            windowList.remove(id)
+        }
         openWindowCount = activeWindows.size
         
         if (activeWindows.isEmpty() && isTaskStackListenerRegistered) {
@@ -276,11 +309,16 @@ object YAMFManager : IYAMFManager.Stub() {
         }
     }
 
-    fun isTop(id: Int) = if (windowList.isNotEmpty()) windowList[0] == id else true
+    fun isTop(id: Int): Boolean = synchronized(windowList) {
+        windowList.isEmpty() || windowList[0] == id
+    }
 
     fun moveToTop(id: Int) {
-        windowList.remove(id)
-        windowList.add(0, id)
+        synchronized(windowList) {
+            if (!windowList.contains(id)) return
+            windowList.remove(id)
+            windowList.add(0, id)
+        }
     }
 
     fun createWindow(startCmd: StartCmd?) {
@@ -298,7 +336,9 @@ object YAMFManager : IYAMFManager.Stub() {
             config.flags,
             startCmd
         ) { window, displayId ->
-            addWindow(displayId, window)
+            // Key by the window's own id: in smooth freeform every window
+            // reports displayId 0, so displayId is data, not identity.
+            addWindow(window.windowId, window)
             
             if (isSmooth) {
                 if (taskId != -1) {
@@ -416,16 +456,60 @@ object YAMFManager : IYAMFManager.Stub() {
     }
 
     override fun updateConfig(newConfig: String) {
-        config = gson.fromJson(newConfig, Config::class.java)
+        val parsed = runCatching { gson.fromJson(newConfig, Config::class.java) }
+            .getOrElse { error ->
+                log(TAG, "updateConfig: invalid config, keeping previous one", error)
+                null
+            }
+        if (parsed == null) {
+            log(TAG, "updateConfig: null config, keeping previous one")
+            return
+        }
+
+        // A hand-edited or older config must not reach the window/gesture code
+        // unvalidated: dropCorner outside 0..3 builds a nonsense drop rect,
+        // gestureUpPercent > 100 blocks the gesture and windowMode outside 0..1
+        // falls into the legacy branch of createWindow().
+        val densityDpi = runCatching {
+            Instances.systemContext.resources.displayMetrics.densityDpi
+        }.getOrDefault(0)
+        val maxReduceDpi = if (densityDpi > 72) densityDpi - 72 else Int.MAX_VALUE
+        parsed.windowMode = parsed.windowMode.coerceIn(0, 1)
+        parsed.surfaceView = parsed.surfaceView.coerceIn(0, 1)
+        parsed.dropCorner = parsed.dropCorner.coerceIn(0, 3)
+        parsed.gestureUpPercent = parsed.gestureUpPercent.coerceIn(1, 100)
+        parsed.gestureSidePercent = parsed.gestureSidePercent.coerceIn(1, 100)
+        parsed.defaultWindowWidth = parsed.defaultWindowWidth.coerceIn(100, 4000)
+        parsed.defaultWindowHeight = parsed.defaultWindowHeight.coerceIn(100, 4000)
+        parsed.reduceDPI = parsed.reduceDPI.coerceIn(0, maxReduceDpi)
+        // Gson can write null into a non-null Kotlin field ({"hookLauncher":null}).
+        // systemReady() reads config.hookLauncher.hookRecents from a broadcast
+        // receiver on the main thread, so that null would take system_server down.
+        if (runCatching { parsed.hookLauncher.hookRecents }.isFailure) {
+            parsed.hookLauncher = Config.HookLauncher()
+        }
+        config = parsed
+
+        // Persist what is actually in use, so the next boot loads the same
+        // values instead of the out-of-range ones the caller sent.
+        val normalized = gson.toJson(parsed)
         runMain {
-            configFile.writeText(newConfig)
+            runCatching {
+                configFile.writeText(normalized)
+            }.onFailure { error ->
+                log(TAG, "updateConfig: unable to persist config", error)
+            }
             // Log.d(TAG, "updateConfig: $config")
         }
     }
 
     override fun registerOpenCountListener(iOpenCountListener: IOpenCountListener) {
         iOpenCountListenerSet.add(iOpenCountListener)
-        iOpenCountListener.onUpdate(openWindowCount)
+        runCatching {
+            iOpenCountListener.onUpdate(openWindowCount)
+        }.onFailure { error ->
+            log(TAG, "open count listener failed on registration", error)
+        }
     }
 
     override fun unregisterOpenCountListener(iOpenCountListener: IOpenCountListener?) {
@@ -552,28 +636,37 @@ object YAMFManager : IYAMFManager.Stub() {
 
     /** Presses home on the main display, which dismisses the open carousel. */
     private fun pressHomeKey() {
-        val down = KeyEvent(
-            SystemClock.uptimeMillis(),
-            SystemClock.uptimeMillis(),
-            KeyEvent.ACTION_DOWN,
-            KeyEvent.KEYCODE_HOME,
-            0
-        ).apply {
-            this.source = InputDevice.SOURCE_KEYBOARD
-            this.invokeMethod("setDisplayId", args(0), argTypes(Integer.TYPE))
+        // Runs as a deferred post in system_server and injects input through a
+        // binder. A dead or not-yet-initialised InputManager throws
+        // (RemoteException / UninitializedPropertyAccessException): it must
+        // never escape and take the system process down.
+        runCatching {
+            val inputManager = Instances.inputManager
+            val down = KeyEvent(
+                SystemClock.uptimeMillis(),
+                SystemClock.uptimeMillis(),
+                KeyEvent.ACTION_DOWN,
+                KeyEvent.KEYCODE_HOME,
+                0
+            ).apply {
+                this.source = InputDevice.SOURCE_KEYBOARD
+                this.invokeMethod("setDisplayId", args(0), argTypes(Integer.TYPE))
+            }
+            inputManager.injectInputEvent(down, 0)
+            val up = KeyEvent(
+                SystemClock.uptimeMillis(),
+                SystemClock.uptimeMillis(),
+                KeyEvent.ACTION_UP,
+                KeyEvent.KEYCODE_HOME,
+                0
+            ).apply {
+                this.source = InputDevice.SOURCE_KEYBOARD
+                this.invokeMethod("setDisplayId", args(0), argTypes(Integer.TYPE))
+            }
+            inputManager.injectInputEvent(up, 0)
+        }.onFailure { error ->
+            log(TAG, "pressHomeKey failed", error)
         }
-        Instances.inputManager.injectInputEvent(down, 0)
-        val up = KeyEvent(
-            SystemClock.uptimeMillis(),
-            SystemClock.uptimeMillis(),
-            KeyEvent.ACTION_UP,
-            KeyEvent.KEYCODE_HOME,
-            0
-        ).apply {
-            this.source = InputDevice.SOURCE_KEYBOARD
-            this.invokeMethod("setDisplayId", args(0), argTypes(Integer.TYPE))
-        }
-        Instances.inputManager.injectInputEvent(up, 0)
     }
 
     private val OpenInYAMFBroadcastReceiver: BroadcastReceiver.(Context, Intent) -> Unit =

@@ -39,7 +39,7 @@ object FreeformHook {
                 
                 // 1. 丝滑模式 (Freeform)
                 // 2. Legacy 模式 (处于虚拟显示器上)
-                if (windowingMode == WINDOWING_MODE_FREEFORM || YAMFManager.windowList.contains(displayId)) {
+                if (windowingMode == WINDOWING_MODE_FREEFORM || YAMFManager.isManagedDisplay(displayId)) {
                     return true
                 }
             }
@@ -164,7 +164,10 @@ object FreeformHook {
                 val windowConfig = XposedHelpers.getObjectField(config, "windowConfiguration")
                 val spoofedBounds = XposedHelpers.callMethod(windowConfig, "getBounds") as Rect
                 
-                if (spoofedBounds.isEmpty) return@hookAfter
+                // A zero-sized Rect would turn the scale into Infinity and corrupt
+                // the task surface. Skip the frame instead of poisoning the matrix.
+                if (spoofedBounds.isEmpty || spoofedBounds.width() <= 0 || spoofedBounds.height() <= 0) return@hookAfter
+                if (physicalBounds.width() <= 0 || physicalBounds.height() <= 0) return@hookAfter
                 
                 val scaleX = physicalBounds.width().toFloat() / spoofedBounds.width()
                 val scaleY = physicalBounds.height().toFloat() / spoofedBounds.height()
@@ -197,7 +200,8 @@ object FreeformHook {
                         val windowConfig = XposedHelpers.getObjectField(config, "windowConfiguration")
                         val spoofedBounds = XposedHelpers.callMethod(windowConfig, "getBounds") as Rect
                         
-                        if (spoofedBounds.isEmpty) return
+                        if (spoofedBounds.isEmpty || spoofedBounds.width() <= 0 || spoofedBounds.height() <= 0) return
+                        if (physicalBounds.width() <= 0 || physicalBounds.height() <= 0) return
                         
                         val scaleX = physicalBounds.width().toFloat() / spoofedBounds.width()
                         // Inverse scale for input

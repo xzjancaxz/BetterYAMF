@@ -87,6 +87,14 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         })
         XposedBridge.hookAllMethods(handler, "onRecentsAnimationStart", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
+                // The handler may have been constructed before begin() (reused
+                // gesture path), so the constructor hook never saw this session.
+                // Bind it to the first animation start after begin().
+                val activeSession = session
+                if (activeSession != null && activeSession.handler == null &&
+                    activeSession.controller == null) {
+                    activeSession.handler = param.thisObject
+                }
                 val s = owned(param) ?: return
                 s.controller = param.args[0]
                 val targets = XposedHelpers.getObjectField(param.args[1], "apps") as Array<*>
