@@ -30,6 +30,7 @@ import com.buildsession.betterYAMF.common.model.StartCmd
 import com.buildsession.betterYAMF.common.onException
 import com.buildsession.betterYAMF.xposed.services.YAMFManager
 import de.robv.android.xposed.XposedBridge
+import de.robv.android.xposed.XposedHelpers
 import kotlin.math.roundToInt
 
 fun log(tag: String, message: String) {
@@ -43,8 +44,10 @@ fun log(tag: String, message: String, t: Throwable) {
 
 @SuppressLint("MissingPermission")
 fun moveTask(taskId: Int, displayId: Int) {
+    // moveTaskToFront(taskId, 0) used to follow this call and could put the task
+    // back on the default display: the virtual display stayed empty (black window)
+    // and the hybrid fallback never ran because nothing was thrown.
     Instances.activityTaskManager.moveRootTaskToDisplay(taskId, displayId)
-    Instances.activityManager.moveTaskToFront(taskId, 0)
 }
 
 fun Number.dpToPx() =
@@ -95,18 +98,39 @@ fun moveToDisplay(context: Context, taskId: Int, componentName: ComponentName, u
             }
         }
         2 -> {
-            runCatching {
-                moveTask(taskId, displayId)
-            }.onException {
-                TipUtil.showToast("Unable to move task $taskId")
-                runCatching {
-                    startActivity(context, componentName, userId, displayId)
-                }.onException {
-                    TipUtil.showToast("Unable to start activity $componentName")
-                }
-            }
+            moveTaskVerified(context, StartCmd(componentName, userId, taskId), displayId)
         }
     }
+}
+
+/**
+ * Moves [cmd]'s task to [displayId] and checks that it really became the visible
+ * root task there. A move can fail without throwing (the task stays behind on the
+ * display the launcher overview holds it), which used to leave a black window, so
+ * when the task is not on top after a short delay a fresh activity is launched on
+ * that display instead.
+ */
+fun moveTaskVerified(context: Context, cmd: StartCmd, displayId: Int) {
+    val taskId = cmd.taskId ?: return
+    val moved = runCatching { moveTask(taskId, displayId) }.isSuccess
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        val onTop = runCatching {
+            getTopRootTask(displayId)?.let { task ->
+                XposedHelpers.getIntField(task, "taskId") == taskId
+            } ?: false
+        }.getOrDefault(false)
+        if (moved && onTop) return@postDelayed
+        val componentName = cmd.componentName
+        if (componentName == null) {
+            log("Utils", "task $taskId did not reach display $displayId")
+            return@postDelayed
+        }
+        runCatching {
+            startActivity(context, componentName, cmd.userId ?: 0, displayId)
+        }.onException {
+            TipUtil.showToast("can't start activity $componentName")
+        }
+    }, 400)
 }
 
 fun StartCmd.startAuto(displayId: Int) {
@@ -114,11 +138,7 @@ fun StartCmd.startAuto(displayId: Int) {
         canStartActivity && canMoveTask ->
             moveToDisplay(Instances.systemContext, taskId!!, componentName!!, userId!!, displayId)
         canMoveTask -> {
-            runCatching {
-                moveTask(taskId!!, displayId)
-            }.onException {
-                TipUtil.showToast("can't move task $taskId")
-            }
+            moveTaskVerified(Instances.systemContext, this, displayId)
         }
         canStartActivity -> {
             runCatching {

@@ -759,7 +759,14 @@ class AppWindow(
             lastSurfaceDpi = newDpi
             displayId = virtualDisplay.display.displayId
             binding.root.post(::attachRenderingSurfaceIfReady)
-            (Instances.windowManager as WindowManagerHidden).setDisplayImePolicy(displayId, if (config.showImeInWindow) WindowManagerHidden.DISPLAY_IME_POLICY_LOCAL else WindowManagerHidden.DISPLAY_IME_POLICY_FALLBACK_DISPLAY)
+            // Optional: this ROM does not publish the display_roll service, and the
+            // exception used to abort doInit() after the virtual display had already
+            // been created, leaving an orphan display and no window.
+            runCatching {
+                (Instances.windowManager as WindowManagerHidden).setDisplayImePolicy(displayId, if (config.showImeInWindow) WindowManagerHidden.DISPLAY_IME_POLICY_LOCAL else WindowManagerHidden.DISPLAY_IME_POLICY_FALLBACK_DISPLAY)
+            }.onFailure { error ->
+                Log.w(TAG, "Unable to set the IME policy for display $displayId", error)
+            }
             
             (surfaceView as? TextureView)?.surfaceTextureListener = this
             (surfaceView as? SurfaceView)?.holder?.addCallback(this)

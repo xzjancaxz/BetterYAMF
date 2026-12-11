@@ -676,19 +676,26 @@ object YAMFManager : IYAMFManager.Stub() {
                 intent.getParcelableExtra(EXTRA_COMPONENT_NAME, ComponentName::class.java)
             val userId = intent.getIntExtra(EXTRA_USER_ID, 0)
             val source = intent.getIntExtra(EXTRA_SOURCE, SOURCE_UNSPECIFIED)
-            createWindow(StartCmd(componentName, userId, taskId, source == SOURCE_GESTURE))
 
-            // The launcher keeps its task carousel open on builds where the
-            // state classes are not reachable from the gesture hook. Going home
-            // the same way the recents hook does closes it reliably.
-            if (source == SOURCE_GESTURE) {
-                android.os.Handler(android.os.Looper.getMainLooper())
-                    .postDelayed({ pressHomeKey() }, 300)
-            }
-
-            // TODO: better way to close recents
-            if (source == SOURCE_RECENT && config.recentBackHome) {
+            if (source == SOURCE_RECENT) {
+                // Opening from the overview: the launcher still holds the task on its
+                // recents leash, and moving it right away leaves the virtual display
+                // black. Leave the overview first and let the leash go before the
+                // task is moved.
                 pressHomeKey()
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    createWindow(StartCmd(componentName, userId, taskId, false))
+                }, 300)
+            } else {
+                createWindow(StartCmd(componentName, userId, taskId, source == SOURCE_GESTURE))
+
+                // The launcher keeps its task carousel open on builds where the
+                // state classes are not reachable from the gesture hook. Going home
+                // the same way the recents hook does closes it reliably.
+                if (source == SOURCE_GESTURE) {
+                    android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed({ pressHomeKey() }, 300)
+                }
             }
         }
 }
