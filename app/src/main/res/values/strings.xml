@@ -47,7 +47,6 @@
     <string name="flags">Flags</string>
     <string name="colored_controller">Colored Controller</string>
     <string name="launch_method">Launch Method</string>
-    <string name="recents_back_home">Recents Back Home</string>
     <string name="recents_app_icon_hook">Recents App Icon Hook</string>
     <string name="taskbar_hook">Taskbar Hook</string>
     <string name="app_long_press_hook">App Long Press Hook</string>

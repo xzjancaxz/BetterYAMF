@@ -47,7 +47,6 @@
     <string name="flags">高级参数</string>
     <string name="colored_controller">彩色控制按钮</string>
     <string name="launch_method">启动方式</string>
-    <string name="recents_back_home">最近任务返回主页</string>
     <string name="recents_app_icon_hook">支持在最近任务界面启动小窗</string>
     <string name="taskbar_hook">支持任务栏启动小窗</string>
     <string name="app_long_press_hook">支持长按应用启动小窗</string>

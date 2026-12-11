@@ -181,7 +181,6 @@ class SettingActivity : AppCompatActivity() {
             etReduceDPI.setText(config.reduceDPI.toString())
             btnFlags.text = config.flags.toString()
             sColoerd.isChecked = config.coloredController
-            sBackHome.isChecked = config.recentBackHome
             sShowIMEinWindow.isChecked = config.showImeInWindow
             etSizeH.setText(config.defaultWindowHeight.toString())
             etSizeW.setText(config.defaultWindowWidth.toString())
@@ -273,7 +272,6 @@ class SettingActivity : AppCompatActivity() {
                 }
                 live.windowMode = if (Build.VERSION.SDK_INT >= API_37) 0 else live.windowMode
                 live.coloredController = sColoerd.isChecked
-                live.recentBackHome = sBackHome.isChecked
                 live.showImeInWindow = sShowIMEinWindow.isChecked
                 live.defaultWindowHeight = etSizeH.text.toString().toIntOrNull() ?: live.defaultWindowHeight
                 live.defaultWindowWidth = etSizeW.text.toString().toIntOrNull() ?: live.defaultWindowWidth

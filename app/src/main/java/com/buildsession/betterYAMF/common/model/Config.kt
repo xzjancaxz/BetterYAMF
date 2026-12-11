@@ -27,7 +27,6 @@ data class Config(
      * 1: Native Freeform (Smooth)
     */
     var windowMode: Int = 0,
-    var recentBackHome: Boolean = false,
     var showImeInWindow: Boolean = false,
     var defaultWindowWidth: Int = 280,
     var defaultWindowHeight: Int = 380,
