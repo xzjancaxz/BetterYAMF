@@ -521,13 +521,19 @@ object YAMFManager : IYAMFManager.Stub() {
             val task = getTopRootTask(0) ?: return@runMain
             if (task.baseActivity?.packageName != "com.android.launcher3") {
                 val userId = runCatching { XposedHelpers.getIntField(task, "userId") }.getOrDefault(0)
-                createWindow(
-                    StartCmd(
-                        componentName = task.topActivity ?: task.baseActivity,
-                        userId = userId,
-                        taskId = task.taskId
+                // Opening from the overview: press home first and wait for the
+                // launcher to release the task, otherwise the virtual display
+                // stays black because the task is still held by recents.
+                pressHomeKey()
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    createWindow(
+                        StartCmd(
+                            componentName = task.topActivity ?: task.baseActivity,
+                            userId = userId,
+                            taskId = task.taskId
+                        )
                     )
-                )
+                }, 500)
             }
         }
     }
@@ -635,7 +641,7 @@ object YAMFManager : IYAMFManager.Stub() {
     }
 
     /** Presses home on the main display, which dismisses the open carousel. */
-    private fun pressHomeKey() {
+    fun pressHomeKeyPublic() {
         // Runs as a deferred post in system_server and injects input through a
         // binder. A dead or not-yet-initialised InputManager throws
         // (RemoteException / UninitializedPropertyAccessException): it must
@@ -669,6 +675,11 @@ object YAMFManager : IYAMFManager.Stub() {
         }
     }
 
+    /** Internal variant kept for the private callers inside this file. */
+    private fun pressHomeKey() {
+        pressHomeKeyPublic()
+    }
+
     private val OpenInYAMFBroadcastReceiver: BroadcastReceiver.(Context, Intent) -> Unit =
         { _: Context, intent: Intent ->
             val taskId = intent.getIntExtra(EXTRA_TASK_ID, 0)
@@ -681,11 +692,12 @@ object YAMFManager : IYAMFManager.Stub() {
                 // Opening from the overview: the launcher still holds the task on its
                 // recents leash, and moving it right away leaves the virtual display
                 // black. Leave the overview first and let the leash go before the
-                // task is moved.
+                // task is moved. 500 ms is needed on slower devices where 300 ms
+                // was not enough for the carousel to fully release the task.
                 pressHomeKey()
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     createWindow(StartCmd(componentName, userId, taskId, false))
-                }, 300)
+                }, 500)
             } else {
                 createWindow(StartCmd(componentName, userId, taskId, source == SOURCE_GESTURE))
 

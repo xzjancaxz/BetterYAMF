@@ -715,6 +715,10 @@ class AppWindow(
                 binding.clSuperLayout.visibility = View.GONE
                 changeMini()
             }
+            // Press home immediately when minimizing so the launcher comes to
+            // front without the ~5 s focus-transfer delay that the system
+            // would otherwise apply to the virtual display.
+            runCatching { YAMFManager.pressHomeKeyPublic() }
         }
 
         binding.ibCollapse.setOnClickListener {
