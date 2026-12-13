@@ -785,7 +785,17 @@ class AppWindow(
             // exception used to abort doInit() after the virtual display had already
             // been created, leaving an orphan display and no window.
             runCatching {
-                (Instances.windowManager as WindowManagerHidden).setDisplayImePolicy(displayId, if (config.showImeInWindow) WindowManagerHidden.DISPLAY_IME_POLICY_LOCAL else WindowManagerHidden.DISPLAY_IME_POLICY_FALLBACK_DISPLAY)
+                // This service is not published on every ROM (moto: "No service
+            // published for: display_roll"). Unguarded it aborted the whole
+            // window creation after the virtual display already existed, which
+            // left the moved task on an invisible display.
+            runCatching {
+                (Instances.windowManager as WindowManagerHidden).setDisplayImePolicy(
+                    displayId,
+                    if (config.showImeInWindow) WindowManagerHidden.DISPLAY_IME_POLICY_LOCAL
+                    else WindowManagerHidden.DISPLAY_IME_POLICY_FALLBACK_DISPLAY
+                )
+            }.onFailure { Log.w(TAG, "setDisplayImePolicy unavailable", it) }
             }.onFailure { error ->
                 Log.w(TAG, "Unable to set the IME policy for display $displayId", error)
             }
