@@ -242,7 +242,12 @@ class AppWindow(
             Log.e(TAG, "Failed to create new window, did you reboot?", e)
             TipUtil.showToast("Failed to create new window, did you reboot?")
         }.onSuccess {
-            doInit()
+            // doInit was unguarded: any platform call that this ROM does not
+            // provide aborted the whole construction, leaving a virtual display
+            // behind and no window at all.
+            runCatching { doInit() }.onFailure { error ->
+                Log.e(TAG, "doInit failed for display $displayId", error)
+            }
         }
     }
 
