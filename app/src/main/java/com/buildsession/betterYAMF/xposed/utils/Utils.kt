@@ -135,17 +135,19 @@ fun moveTaskVerified(context: Context, cmd: StartCmd, displayId: Int) {
 
 fun StartCmd.startAuto(displayId: Int) {
     when {
-        canStartActivity && canMoveTask ->
-            moveToDisplay(Instances.systemContext, taskId!!, componentName!!, userId!!, displayId)
-        canMoveTask -> {
-            moveTaskVerified(Instances.systemContext, this, displayId)
-        }
+        // Starting a fresh activity in the display is the only path that reliably
+        // renders: a task moved with moveRootTaskToDisplay keeps its windows
+        // INVISIBLE, so the virtual display shows black even though the task and
+        // its activity look correct in dumpsys.
         canStartActivity -> {
             runCatching {
                 startActivity(Instances.systemContext, componentName!!, userId!!, displayId)
             }.onException {
                 TipUtil.showToast("can't start activity $componentName")
             }
+        }
+        canMoveTask -> {
+            moveTaskVerified(Instances.systemContext, this, displayId)
         }
     }
 }

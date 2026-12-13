@@ -321,11 +321,28 @@ object YAMFManager : IYAMFManager.Stub() {
         }
     }
 
+    /** Best-effort component lookup for a task, so a gesture can open it fresh. */
+    private fun resolveTaskComponent(taskId: Int): ComponentName? = runCatching {
+        val tasks = Instances.activityTaskManager.getTasks(Int.MAX_VALUE, false, false, -1) as List<*>
+        tasks.firstOrNull { XposedHelpers.getIntField(it, "taskId") == taskId }
+            ?.let { task ->
+                XposedHelpers.getObjectField(task, "topActivity") as? ComponentName
+                    ?: XposedHelpers.getObjectField(task, "baseActivity") as? ComponentName
+            }
+    }.getOrNull()
+
     fun createWindow(startCmd: StartCmd?) {
         Instances.iStatusBarService.collapsePanels()
         
         val isSmooth = config.windowMode == 1
         val taskId = startCmd?.taskId ?: -1
+        // The gesture only carries a task id. Resolve its component so the
+        // window can open a fresh activity, which is the path that renders.
+        val resolvedCmd = if (startCmd != null && startCmd.componentName == null && taskId > 0) {
+            resolveTaskComponent(taskId)?.let { startCmd.copy(componentName = it) } ?: startCmd
+        } else {
+            startCmd
+        }
 
         if (isSmooth && taskId != -1) {
             smoothFreeformTasks.add(taskId)
@@ -334,7 +351,7 @@ object YAMFManager : IYAMFManager.Stub() {
         AppWindow(
             CommonContextWrapper.createAppCompatContext(systemUiContext.createContext()),
             config.flags,
-            startCmd
+            resolvedCmd
         ) { window, displayId ->
             // Key by the window's own id: in smooth freeform every window
             // reports displayId 0, so displayId is data, not identity.
@@ -372,7 +389,7 @@ object YAMFManager : IYAMFManager.Stub() {
                     )
                 }
             } else {
-                startCmd?.startAuto(displayId)
+                resolvedCmd?.startAuto(displayId)
             }
         }
     }
