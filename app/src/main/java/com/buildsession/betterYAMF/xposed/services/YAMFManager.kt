@@ -399,6 +399,15 @@ object YAMFManager : IYAMFManager.Stub() {
     fun switchToSmoothFreeform(taskId: Int) {
         smoothFreeformTasks.add(taskId)
         
+        // Resume the task before moving it to freeform. When the task is paused
+        // in the recents carousel, the WCT alone cannot make it render: the
+        // activity has nothing to draw. moveTaskToFront forces the system to
+        // bring the task out of the stopped/paused state so the freeform switch
+        // has a live surface to work with.
+        runCatching {
+            Instances.activityManager.moveTaskToFront(taskId, 0)
+        }
+        
         val classLoader = Instances.systemContext.classLoader
         val wctClass = classLoader.loadClass("android.window.WindowContainerTransaction")
         val wct = XposedHelpers.newInstance(wctClass)
@@ -518,22 +527,42 @@ object YAMFManager : IYAMFManager.Stub() {
 
     override fun currentToWindow() {
         runMain {
-            val task = getTopRootTask(0) ?: return@runMain
-            if (task.baseActivity?.packageName != "com.android.launcher3") {
+            // Find the top non-launcher root task on the main display.
+            // getTopRootTask(0) may return the launcher's Overview task when
+            // the user is in recents, which must be skipped.
+            val tasks = Instances.activityTaskManager.getAllRootTaskInfosOnDisplay(0)
+            val task = tasks.firstOrNull { t ->
+                val topPkg = t.topActivity?.packageName ?: ""
+                val basePkg = t.baseActivity?.packageName ?: ""
+                val pkg = topPkg.ifEmpty { basePkg }
+                pkg.isNotEmpty() &&
+                    pkg != "com.android.launcher3" &&
+                    pkg != "com.google.android.apps.nexuslauncher" &&
+                    !pkg.contains("launcher", ignoreCase = true)
+            } ?: getTopRootTask(0)
+
+            if (task != null && task.baseActivity?.packageName != "com.android.launcher3") {
                 val userId = runCatching { XposedHelpers.getIntField(task, "userId") }.getOrDefault(0)
-                // Opening from the overview: press home first and wait for the
-                // launcher to release the task, otherwise the virtual display
-                // stays black because the task is still held by recents.
+                val componentName = task.topActivity ?: task.baseActivity ?: return@runMain
+                val tid = task.taskId
+                // Opening from the overview: press home to dismiss recents,
+                // then resume the task (moveTaskToFront) so it is no longer
+                // paused in the carousel, then wait before creating the
+                // freeform window. Without resuming, the task has nothing to
+                // render and the window stays black.
                 pressHomeKey()
+                runCatching {
+                    Instances.activityManager.moveTaskToFront(tid, 0)
+                }
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     createWindow(
                         StartCmd(
-                            componentName = task.topActivity ?: task.baseActivity,
+                            componentName = componentName,
                             userId = userId,
-                            taskId = task.taskId
+                            taskId = tid
                         )
                     )
-                }, 500)
+                }, 600)
             }
         }
     }
@@ -691,13 +720,26 @@ object YAMFManager : IYAMFManager.Stub() {
             if (source == SOURCE_RECENT) {
                 // Opening from the overview: the launcher still holds the task on its
                 // recents leash, and moving it right away leaves the virtual display
-                // black. Leave the overview first and let the leash go before the
-                // task is moved. 500 ms is needed on slower devices where 300 ms
-                // was not enough for the carousel to fully release the task.
+                // black. We must:
+                // 1. Force the launcher out of OVERVIEW (broadcast to launcher process)
+                // 2. Press home as a belt-and-braces fallback
+                // 3. Resume the task so it has a live surface to render
+                // 4. Wait for the launcher to settle before the freeform switch
+                // Send through "android" so system_server redistributes to every
+                // registered launcher, mirroring how the config broadcast flows.
+                runCatching {
+                    ActivityManagerApis.broadcastIntent(
+                        Intent(HookLauncher.ACTION_FORCE_LAUNCHER_NORMAL).apply { `package` = "android" },
+                        0
+                    )
+                }
                 pressHomeKey()
+                runCatching {
+                    Instances.activityManager.moveTaskToFront(taskId, 0)
+                }
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     createWindow(StartCmd(componentName, userId, taskId, false))
-                }, 500)
+                }, 800)
             } else {
                 createWindow(StartCmd(componentName, userId, taskId, source == SOURCE_GESTURE))
 

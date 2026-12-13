@@ -6,7 +6,8 @@ data class StartCmd(
     val componentName: ComponentName? = null,
     val userId: Int? = null,
     val taskId: Int? = null,
-    val fromGesture: Boolean = false
+    val fromGesture: Boolean = false,
+    val fromRecents: Boolean = false
 ) {
     val canStartActivity
         get() = componentName != null && userId != null

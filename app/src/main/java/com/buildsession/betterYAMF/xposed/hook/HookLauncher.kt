@@ -66,6 +66,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         const val TAG = "BetterYAMF_HookLauncher"
         const val ACTION_RECEIVE_LAUNCHER_CONFIG =
             "com.buildsession.betterYAMF.ACTION_RECEIVE_LAUNCHER_CONFIG"
+        const val ACTION_FORCE_LAUNCHER_NORMAL =
+            "com.buildsession.betterYAMF.ACTION_FORCE_LAUNCHER_NORMAL"
 
         const val EXTRA_HOOK_RECENT = "hookRecent"
         const val EXTRA_HOOK_TASKBAR = "hookTaskbar"
@@ -208,6 +210,15 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                     gestureSidePercent = i.getIntExtra(EXTRA_GESTURE_SIDE, 35)
                                     gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
                                     gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
+                                }
+                                // Force-normal receiver: registered once alongside
+                                // the config receiver so the broadcast path can
+                                // dismiss the Recents carousel before moving a
+                                // task. This replicates what
+                                // QuickstepWindowTransition.finish() does for
+                                // the gesture path.
+                                app.registerReceiver(ACTION_FORCE_LAUNCHER_NORMAL) { _, _ ->
+                                    forceLauncherNormal(app)
                                 }
                                 app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
                                     `package` = "android"
