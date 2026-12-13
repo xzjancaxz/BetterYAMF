@@ -476,7 +476,6 @@ class AppWindow(
 
         // The dots are a drag handle only. The four window actions live in the
         // header now, so there is nothing to expand here.
-        binding.ibBarMinimize.setOnClickListener { binding.ibMinimize.performClick() }
         binding.ibBarCollapse.setOnClickListener { binding.ibCollapse.performClick() }
         binding.ibBarFullscreen.setOnClickListener { binding.ibFullscreen.performClick() }
         binding.ibBarClose.setOnClickListener { binding.ibClose.performClick() }
@@ -1290,8 +1289,11 @@ class AppWindow(
             val params = binding.root.layoutParams as? WindowManager.LayoutParams ?: return@post
             val (screenWidth, screenHeight) = getScreenSize(expectedRotation)
 
-            val windowWidth = binding.root.width
-            val windowHeight = binding.root.height
+            // Collapsed the visible content is the ball, even if the view tree
+            // still reports the old window size for a frame.
+            val ballSize = 40.dpToPx().toInt()
+            val windowWidth = if (isCollapsed) ballSize else binding.root.width
+            val windowHeight = if (isCollapsed) ballSize else binding.root.height
 
             val minX = 0
             val minY = 0
@@ -1418,6 +1420,7 @@ class AppWindow(
             }
 
             binding.ibRightResize.visibility = View.VISIBLE
+            binding.ibLeftResize.visibility = View.VISIBLE
             updateBarControllerVisibility()
             restoreSurfaceInteraction()
 
@@ -1448,7 +1451,10 @@ class AppWindow(
                 }
             }
 
+            // No resize handles while the window is minimised: they stayed
+            // active over an invisible window and grabbed touches.
             binding.ibRightResize.visibility = View.GONE
+            binding.ibLeftResize.visibility = View.GONE
             surfaceView.setOnTouchListener(null)
             surfaceView.setOnGenericMotionListener(null)
 
@@ -1475,12 +1481,16 @@ class AppWindow(
         isResize = false
         if (isCollapsed) {
             expandWindow()
+            binding.ibLeftResize.visibility = View.VISIBLE
+            binding.ibRightResize.visibility = View.VISIBLE
             bindingLeftBackGesture.root.visibility = View.VISIBLE
             bindingRightBackGesture.root.visibility = View.VISIBLE
         } else {
             binding.rootClickMask.visibility = View.VISIBLE
             binding.rlBarControllerBottom.visibility = View.GONE
             binding.rlBarControllerSide.visibility = View.GONE
+            binding.ibLeftResize.visibility = View.GONE
+            binding.ibRightResize.visibility = View.GONE
             collapseWindow()
             bindingLeftBackGesture.root.visibility = View.GONE
             bindingRightBackGesture.root.visibility = View.GONE
@@ -1511,6 +1521,18 @@ class AppWindow(
     private fun collapseWindow() {
         isCollapsed = true
         binding.cvParent.setContentPadding(0, 0, 0, 0)
+        // The window keeps whatever fixed width it had (a previous resize left
+        // it in pixels). Back to wrap_content so it really shrinks to the ball:
+        // a half-screen-wide window could not be dragged past the middle.
+        (binding.root.layoutParams as? WindowManager.LayoutParams)?.let { lp ->
+            if (lp.width != ViewGroup.LayoutParams.WRAP_CONTENT ||
+                lp.height != ViewGroup.LayoutParams.WRAP_CONTENT
+            ) {
+                lp.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                runCatching { Instances.windowManager.updateViewLayout(binding.root, lp) }
+            }
+        }
 
         animateResizeCentered(binding.cvBackground, binding.cvBackground.width, 0, binding.cvBackground.height, 0) {
             binding.cvappIcon.visibility = View.VISIBLE

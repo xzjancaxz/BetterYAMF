@@ -152,18 +152,6 @@
                     app:layout_constraintTop_toTopOf="parent" />
 
                 <ImageButton
-                    android:id="@+id/ibBarMinimize"
-                    android:layout_width="30dp"
-                    android:layout_height="28dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:padding="6dp"
-                    android:scaleType="fitCenter"
-                    android:src="@drawable/ic_win_minimize"
-                    app:layout_constraintBottom_toBottomOf="@+id/ibSuper"
-                    app:layout_constraintStart_toStartOf="@+id/ibSuper"
-                    app:layout_constraintTop_toTopOf="@+id/ibSuper" />
-
-                <ImageButton
                     android:id="@+id/ibBarCollapse"
                     android:layout_width="30dp"
                     android:layout_height="28dp"
@@ -172,7 +160,7 @@
                     android:scaleType="fitCenter"
                     android:src="@drawable/ic_win_restore"
                     app:layout_constraintBottom_toBottomOf="@+id/ibSuper"
-                    app:layout_constraintStart_toEndOf="@+id/ibBarMinimize"
+                    app:layout_constraintStart_toStartOf="@+id/ibSuper"
                     app:layout_constraintTop_toTopOf="@+id/ibSuper" />
 
                 <ImageButton
