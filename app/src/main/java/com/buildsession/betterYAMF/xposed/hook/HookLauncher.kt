@@ -348,9 +348,23 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 (upward / (mScreenHeight * .60f)).coerceIn(0f, 1f),
                                 correctedX - mStartX, false, correctedX, correctedY
                             )
-                            // Releasing inside the painted zone is the clearest
-                            // possible signal, whatever the corner.
-                            val insideZone = mDropZoneRect.contains(
+                            // Releasing inside the painted zone only counts once the
+                            // gesture is actually armed. Without this the corner fired
+                            // after a minimum climb, because the hit test alone was
+                            // treated as a complete gesture.
+                            val progressUp = (upward / (mScreenHeight * .60f)).coerceIn(0f, 1f)
+                            val neededUp = (gestureUpPercent / 100f) / .60f
+                            val dxUp = correctedX - mStartX
+                            val towardXUp = when {
+                                !configReceived -> kotlin.math.abs(dxUp)
+                                dropCorner == 1 || dropCorner == 3 -> -dxUp
+                                else -> dxUp
+                            }
+                            val sidewaysUp = towardXUp > mScreenWidth * .02f &&
+                                towardXUp > upward.coerceAtLeast(1f) * (gestureSidePercent / 100f)
+                            val armed = nativeTransition.claimed ||
+                                (progressUp >= neededUp && sidewaysUp)
+                            val insideZone = armed && mDropZoneRect.contains(
                                 correctedX.toInt(), correctedY.toInt()
                             )
                             nativeTransition.setCommit(

@@ -443,7 +443,7 @@ class SidebarMenuService() : LifecycleService() {
      * Puts the card back on its edge and at the stored height. The side comes
      * from the config, never from an arbitrary horizontal offset.
      */
-    private fun applyStoredPosition() {
+    private fun applyStoredPosition(rightSide: Boolean = config.sidebarOnRight) {
         val landscape = isLandscape()
         val metrics = resources.displayMetrics
         val card = binding.llSidebarMenu
@@ -451,7 +451,7 @@ class SidebarMenuService() : LifecycleService() {
         val maxX = (metrics.widthPixels - card.width).coerceAtLeast(0)
         val maxY = (metrics.heightPixels - card.height).coerceAtLeast(0)
 
-        val targetX = if (config.sidebarOnRight) maxX else 0
+        val targetX = if (rightSide) maxX else 0
         val targetY = configY(landscape).coerceIn(0, maxY)
 
         card.translationX = (targetX - card.left).toFloat()
@@ -460,7 +460,12 @@ class SidebarMenuService() : LifecycleService() {
         // Mirror the card the same way the bar does: the thin strip and the
         // content flip to the inner side so both halves look alike.
         card.layoutDirection =
-            if (config.sidebarOnRight) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            if (rightSide) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        // ...but the app grids must keep the order the user set. With RTL the
+        // GridLayoutManager lays the items right to left, which looked like the
+        // whole list had been reversed.
+        binding.rvSideBarMenu.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        binding.rvMenuApps.layoutDirection = View.LAYOUT_DIRECTION_LTR
 
         binding.root.alpha = 1f
     }
@@ -510,9 +515,10 @@ class SidebarMenuService() : LifecycleService() {
                     )
                     if (side != onRight) {
                         onRight = side
-                        val maxX = (metrics.widthPixels - card.width).coerceAtLeast(0)
-                        val targetX = if (onRight) maxX else 0
-                        card.translationX = (targetX - card.left).toFloat()
+                        // Re-apply the whole layout for the new side: the mirror,
+                        // the extra tool card and the snap must move together, or
+                        // an open menu ends up straddling the middle.
+                        applyStoredPosition(onRight)
                     }
                     true
                 }

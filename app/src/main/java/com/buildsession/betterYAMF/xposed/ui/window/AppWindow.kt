@@ -1499,6 +1499,12 @@ class AppWindow(
 
     private fun expandWindow() {
         isCollapsed = false
+        runCatching {
+            binding.rootClickMask.updateLayoutParams {
+                width = 0
+                height = 0
+            }
+        }
         binding.background.visibility = View.VISIBLE
         binding.cvParent.setContentPadding(0, 0, 0, 0)
 
@@ -1535,6 +1541,15 @@ class AppWindow(
         }
 
         animateResizeCentered(binding.cvBackground, binding.cvBackground.width, 0, binding.cvBackground.height, 0) {
+            // The click mask is constrained to every side of the root, which is
+            // what kept the window as big as the screen while only the ball was
+            // visible: it swallowed touches over that whole invisible area.
+            runCatching {
+                binding.rootClickMask.updateLayoutParams {
+                    width = 48.dpToPx().toInt()
+                    height = 48.dpToPx().toInt()
+                }
+            }
             binding.cvappIcon.visibility = View.VISIBLE
             binding.cvappIcon.radius = 24.dpToPx()
             binding.background.visibility = View.GONE
