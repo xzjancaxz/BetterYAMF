@@ -109,6 +109,9 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private var gestureUpPercent = 20
     private var gestureSidePercent = 35
     private var lastCorner = -1
+    // Until the settings actually arrive the corner is unknown: aiming at a
+    // fixed default made the gesture impossible to arm after a cold boot.
+    @Volatile private var configReceived = false
     private val nativeTransition = QuickstepWindowTransition { taskId ->
         AndroidAppHelper.currentApplication().sendBroadcast(
             Intent(YAMFManager.ACTION_OPEN_IN_YAMF).apply {
@@ -201,8 +204,11 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     // This launcher has no com.android.launcher3.Launcher to hook,
                     // so the settings receiver is installed on first input.
                     if (!configReceiverReady) {
-                        configReceiverReady = true
-                        AndroidAppHelper.currentApplication()?.let { app ->
+                        val app = AndroidAppHelper.currentApplication()
+                        if (app != null) {
+                            // Each step is independent: a failing receiver must not
+                            // skip the config request, and a null application at
+                            // the first input event must not mark this as done.
                             runCatching {
                                 app.registerReceiver(ACTION_RECEIVE_LAUNCHER_CONFIG) { _, i ->
                                     dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
@@ -210,21 +216,25 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                     gestureSidePercent = i.getIntExtra(EXTRA_GESTURE_SIDE, 35)
                                     gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
                                     gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
+                                    configReceived = true
                                 }
-                                // Force-normal receiver: registered once alongside
-                                // the config receiver so the broadcast path can
-                                // dismiss the Recents carousel before moving a
-                                // task. This replicates what
-                                // QuickstepWindowTransition.finish() does for
-                                // the gesture path.
+                                configReceiverReady = true
+                            }.onFailure { log(TAG, "config receiver failed", it) }
+
+                            // Force-normal receiver: lets the broadcast path take
+                            // the launcher out of Overview before a task is moved.
+                            runCatching {
                                 app.registerReceiver(ACTION_FORCE_LAUNCHER_NORMAL) { _, _ ->
                                     forceLauncherNormal(app)
                                 }
+                            }.onFailure { log(TAG, "force-normal receiver failed", it) }
+
+                            runCatching {
                                 app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
                                     `package` = "android"
                                     putExtra("sender", app.packageName)
                                 })
-                            }.onFailure { log(TAG, "config receiver failed", it) }
+                            }.onFailure { log(TAG, "config request failed", it) }
                         }
                     }
 
@@ -288,8 +298,16 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             // corner needed a pause before it reacted at all.
                             val dx = correctedX - mStartX
                             val dy = correctedY - mStartY
-                            val towardX = if (dropCorner == 1 || dropCorner == 3) -dx else dx
-                            val towardY = if (dropCorner >= 2) -dy else dy
+                            val towardX = when {
+                                !configReceived -> kotlin.math.abs(dx)
+                                dropCorner == 1 || dropCorner == 3 -> -dx
+                                else -> dx
+                            }
+                            val towardY = when {
+                                !configReceived -> kotlin.math.abs(dy)
+                                dropCorner >= 2 -> -dy
+                                else -> dy
+                            }
                             // Only take the gesture once the swipe has climbed
                             // about a fifth of the screen AND the finger is
                             // heading sideways. A straight swipe is left to the

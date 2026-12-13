@@ -727,11 +727,15 @@ object YAMFManager : IYAMFManager.Stub() {
                 // 4. Wait for the launcher to settle before the freeform switch
                 // Send through "android" so system_server redistributes to every
                 // registered launcher, mirroring how the config broadcast flows.
-                runCatching {
-                    ActivityManagerApis.broadcastIntent(
-                        Intent(HookLauncher.ACTION_FORCE_LAUNCHER_NORMAL).apply { `package` = "android" },
-                        0
-                    )
+                // Addressed to the launchers themselves: sending it to "android"
+                // meant the receiver never fired, so this was a no-op.
+                LAUNCHER_PACKAGES.forEach { pkg ->
+                    runCatching {
+                        ActivityManagerApis.broadcastIntent(
+                            Intent(HookLauncher.ACTION_FORCE_LAUNCHER_NORMAL).apply { `package` = pkg },
+                            0
+                        )
+                    }
                 }
                 pressHomeKey()
                 runCatching {
