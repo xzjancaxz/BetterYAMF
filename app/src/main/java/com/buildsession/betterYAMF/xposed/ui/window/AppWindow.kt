@@ -1892,14 +1892,21 @@ class AppWindow(
         bootstrapSurfaceTexture = null
     }
 
+    private var mAttachTrace = 0
+
     private fun attachRenderingSurfaceIfReady() {
         if (isDestroyed || !::virtualDisplay.isInitialized) return
         when (val view = surfaceView) {
             is SurfaceView -> {
                 if (view.holder.surface.isValid) {
+                    Log.i(TAG, "attach surface: valid, binding virtual display $displayId")
                     virtualDisplay.surface = view.holder.surface
                     releaseBootstrapSurface()
+                    Log.i(TAG, "attach surface: bound=${virtualDisplay.surface?.isValid} size=${view.width}x${view.height}")
                 } else {
+                    if (mAttachTrace++ % 60 == 0) {
+                        Log.i(TAG, "attach surface: not valid yet (try $mAttachTrace) view=${view.width}x${view.height} vis=${view.visibility}")
+                    }
                     binding.root.postDelayed(::attachRenderingSurfaceIfReady, 16L)
                 }
             }
