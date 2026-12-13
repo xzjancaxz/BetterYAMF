@@ -323,7 +323,10 @@ object YAMFManager : IYAMFManager.Stub() {
 
     /** Best-effort component lookup for a task, so a gesture can open it fresh. */
     private fun resolveTaskComponent(taskId: Int): ComponentName? = runCatching {
-        val tasks = Instances.activityTaskManager.getTasks(Int.MAX_VALUE, false, false, -1) as List<*>
+        val tasks = XposedHelpers.callMethod(
+            Instances.activityTaskManager, "getTasks",
+            Int.MAX_VALUE, false, false, -1
+        ) as? List<*> ?: return@runCatching null
         tasks.firstOrNull { XposedHelpers.getIntField(it, "taskId") == taskId }
             ?.let { task ->
                 XposedHelpers.getObjectField(task, "topActivity") as? ComponentName
