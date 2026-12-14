@@ -151,6 +151,7 @@ class SidebarMenuService() : LifecycleService() {
         orientation = if (isLandscape()) 1 else 0
 
         cardBgColor = binding.cvSideBarMenu.cardBackgroundColor
+        sideOnRight = config.sidebarOnRight
 
         // The window fills the screen so a tap outside closes the menu; the
         // card itself is placed with a translation, which is also what the
@@ -443,7 +444,7 @@ class SidebarMenuService() : LifecycleService() {
      * Puts the card back on its edge and at the stored height. The side comes
      * from the config, never from an arbitrary horizontal offset.
      */
-    private fun applyStoredPosition(rightSide: Boolean = config.sidebarOnRight) {
+    private fun applyStoredPosition(rightSide: Boolean = sideOnRight) {
         val landscape = isLandscape()
         val metrics = resources.displayMetrics
         val card = binding.llSidebarMenu
@@ -478,6 +479,14 @@ class SidebarMenuService() : LifecycleService() {
      */
     private var mDragTrace = 0
 
+    /**
+     * Side the menu is currently showing. The stored config only changes when
+     * the drag ends, so anything that re-applies the layout in between (the
+     * root layout listener fires on every relayout) has to use this value
+     * instead of the config or it undoes the change instantly.
+     */
+    @Volatile private var sideOnRight = true
+
     private fun handleSidebarDrag() {
         val handle = binding.dragHandle
         val card = binding.llSidebarMenu
@@ -487,7 +496,7 @@ class SidebarMenuService() : LifecycleService() {
         var downY = 0f
         var startX = 0f
         var startY = 0f
-        var onRight = config.sidebarOnRight
+        var onRight = sideOnRight
 
         handle.setOnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -523,6 +532,7 @@ class SidebarMenuService() : LifecycleService() {
                     }
                     if (side != onRight) {
                         onRight = side
+                        sideOnRight = side
                         android.util.Log.d("reYAMF", "side flip -> onRight=$onRight")
                         // Re-apply the whole layout for the new side: the mirror,
                         // the extra tool card and the snap must move together, or
