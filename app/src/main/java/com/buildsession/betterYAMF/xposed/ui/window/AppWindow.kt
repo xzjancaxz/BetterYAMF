@@ -150,6 +150,20 @@ class AppWindow(
     private var isResize: Boolean = true
     private var orientation = 0
     /**
+     * The virtual display ignores orientation requests from apps, so its rotation
+     * always stays 0 and the hosted app is letterboxed upright when it asks for a
+     * different orientation. We then resize the display to that orientation
+     * ourselves, which avoids SurfaceFlinger rotating the content (that is what
+     * left the picture sideways).
+     */
+    private var ignoreOrientationApplied = false
+    private var orientationFollowerStarted = false
+    /** Set while the user forced an orientation with the header button. */
+    private var manualOrientation: Int? = null
+    private var manualAppOrientation = 0
+    /** True when the window is closing because the app was sent to fullscreen. */
+    private var preserveHostedTaskOnDestroy = false
+    /**
      * Resizing a window that hosts a virtual display forces the app to lay
      * itself out again, so doing it on every touch sample shakes. The drag only
      * moves the preview; the real size is applied when the finger stops for a
@@ -348,15 +362,17 @@ class AppWindow(
         params.apply {
             gravity = Gravity.TOP or Gravity.START
             
+            // The virtual display is always created with the portrait base size;
+            // the hosted app's orientation is followed by resizing the display
+            // (see applyOrientation), never by rotating the window on creation.
+            orientation = 0
             when (rotation) {
                 Surface.ROTATION_0, Surface.ROTATION_180 -> {
-                    orientation = 0
                     // Center horizontally, use config.portraitY if set, else center vertically with offset
                     x = (screenWidth - windowWidth) / 2
                     y = if (config.portraitY != 0) config.portraitY else (screenHeight - windowHeight) / 2 - 80.dpToPx().toInt()
                 }
                 Surface.ROTATION_90, Surface.ROTATION_270 -> {
-                    orientation = 1
                     // Center horizontally, use config.landscapeY if set, else center vertically
                     x = (screenWidth - windowWidth) / 2
                     y = if (config.landscapeY != 0) config.landscapeY else (screenHeight - windowHeight) / 2
@@ -483,6 +499,7 @@ class AppWindow(
         // The dots are a drag handle only. The four window actions live in the
         // header now, so there is nothing to expand here.
         binding.ibBarCollapse.setOnClickListener { binding.ibCollapse.performClick() }
+        binding.ibBarRotate.setOnClickListener { manualRotate() }
         binding.ibBarFullscreen.setOnClickListener { binding.ibFullscreen.performClick() }
         binding.ibBarClose.setOnClickListener { binding.ibClose.performClick() }
 
@@ -552,12 +569,14 @@ class AppWindow(
                                 // restore the window instead of swallowing the gesture.
                                 resetWindow()
                             } else {
+                                preserveHostedTaskOnDestroy = true
                                 runCatching {
                                     Instances.activityTaskManager.moveRootTaskToDisplay(topTask.taskId, 0)
                                     Instances.activityManager.moveTaskToFront(topTask.taskId, 0)
                                 }.onSuccess {
                                     onDestroy()
                                 }.onFailure {
+                                    preserveHostedTaskOnDestroy = false
                                     resetWindow()
                                 }
                             }
@@ -649,12 +668,14 @@ class AppWindow(
                                 // restore the window instead of swallowing the gesture.
                                 resetWindow()
                             } else {
+                                preserveHostedTaskOnDestroy = true
                                 runCatching {
                                     Instances.activityTaskManager.moveRootTaskToDisplay(topTask.taskId, 0)
                                     Instances.activityManager.moveTaskToFront(topTask.taskId, 0)
                                 }.onSuccess {
                                     onDestroy()
                                 }.onFailure {
+                                    preserveHostedTaskOnDestroy = false
                                     resetWindow()
                                 }
                             }
@@ -708,9 +729,13 @@ class AppWindow(
 
         binding.ibFullscreen.setOnClickListener {
             animateAlpha(binding.clSuperLayout, 1f, 0f)
+            // The task is being sent to the main display; closing the card must
+            // not remove it.
+            preserveHostedTaskOnDestroy = true
             getTopRootTask()?.runCatching {
                 Instances.activityTaskManager.moveRootTaskToDisplay(taskId, 0)
             }?.onFailure { t ->
+                preserveHostedTaskOnDestroy = false
                 if (t is Error) throw t
                 TipUtil.showToast("${t.message}")
             }?.onSuccess {
@@ -769,11 +794,11 @@ class AppWindow(
         if (config.windowMode == 0) { // Virtual Display
             val initialWidth = config.defaultWindowWidth.dpToPx().toInt()
             val initialHeight = config.defaultWindowHeight.dpToPx().toInt()
-            val effectiveFlags = if (Build.VERSION.SDK_INT >= 37) {
-                flags and (1 shl 9).inv() // VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS
-            } else {
-                flags
-            }
+            // Never request system decorations on the virtual display: WMS would
+            // start its secondary launcher and wallpaper there, which showed up
+            // as another screen flashing behind/inside the card before the app
+            // drew, and left a navigation bar window in the display.
+            val effectiveFlags = flags and (1 shl 9).inv() // VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS
             bootstrapSurfaceTexture = SurfaceTexture(false).apply {
                 setDefaultBufferSize(initialWidth, initialHeight)
             }
@@ -804,6 +829,14 @@ class AppWindow(
             lastSurfaceHeight = initialHeight
             lastSurfaceDpi = newDpi
             displayId = virtualDisplay.display.displayId
+            // Freeze the display rotation and follow the hosted app's orientation
+            // ourselves by resizing the display. Letting WMS rotate the virtual
+            // display makes SurfaceFlinger rotate the whole frame into the base
+            // surface, which is what left landscape apps sideways.
+            ignoreOrientationApplied = runCatching {
+                Instances.iWindowManager.setIgnoreOrientationRequest(displayId, true)
+            }.onFailure { Log.w(TAG, "setIgnoreOrientationRequest unavailable", it) }.isSuccess
+            startOrientationFollower()
             binding.root.post(::attachRenderingSurfaceIfReady)
             // Optional: this ROM does not publish the display_roll service, and the
             // exception used to abort doInit() after the virtual display had already
@@ -960,6 +993,24 @@ class AppWindow(
         
         YAMFManager.removeWindow(windowId)
         if (config.windowMode == 0) {
+            // Closing the card must close the app. Releasing the virtual display
+            // alone makes WindowManager move the hosted task back to the main
+            // display, so the app reappeared fullscreen behind the card. Remove
+            // the hosted task explicitly, unless it was just sent to fullscreen
+            // on purpose (fullscreen button / swipe down).
+            if (!preserveHostedTaskOnDestroy) {
+                val hostedTaskId = findHostedTask()?.taskId ?: 0
+                if (hostedTaskId > 0) {
+                    runCatching {
+                        Instances.activityTaskManager.invokeMethod(
+                            "removeTask",
+                            args(hostedTaskId),
+                            argTypes(Integer.TYPE)
+                        )
+                        Log.i(TAG, "Closed hosted task $hostedTaskId")
+                    }.onFailure { Log.w(TAG, "Unable to close hosted task $hostedTaskId", it) }
+                }
+            }
             textureSurface?.release()
             textureSurface = null
             releaseBootstrapSurface()
@@ -1170,6 +1221,121 @@ class AppWindow(
             }
     }.getOrNull()
 
+    // ---------------------------------------------------------------------------
+    // Orientation: the virtual display rotation is frozen, the display size is
+    // resized to the orientation the hosted app asks for.
+    // ---------------------------------------------------------------------------
+
+    private fun startOrientationFollower() {
+        if (orientationFollowerStarted || config.windowMode != 0) return
+        orientationFollowerStarted = true
+        mainScope.launch {
+            while (!isDestroyed) {
+                delay(250L)
+                if (!isResize) runCatching { followHostedOrientation() }
+            }
+        }
+    }
+
+    /** Current orientation requested by the hosted activity (0 portrait, 1 landscape). */
+    private fun hostedAppOrientation(): Int? {
+        val task = findHostedTask() ?: return null
+        val configuration = runCatching {
+            task.getObject("configuration") as? Configuration
+        }.getOrNull() ?: return null
+        return when (configuration.orientation) {
+            Configuration.ORIENTATION_LANDSCAPE -> 1
+            Configuration.ORIENTATION_PORTRAIT -> 0
+            else -> null
+        }
+    }
+
+    /**
+     * WMS ignores the app's orientation request on the frozen display, so a
+     * landscape app on the portrait display is letterboxed upright with a
+     * landscape task configuration. Whenever that differs from the window
+     * orientation, resize the display and the card to match: the app then fills
+     * the display upright (no SurfaceFlinger rotation involved).
+     */
+    private fun followHostedOrientation() {
+        if (isDestroyed || config.windowMode != 0 || !::virtualDisplay.isInitialized) return
+        if (isMini || isCollapsed) return
+        val appOrientation = hostedAppOrientation() ?: return
+        val manual = manualOrientation
+        if (manual != null) {
+            // A force-rotated window keeps its orientation while the app still
+            // requests the old one; release the override once the app itself
+            // changes orientation.
+            if (appOrientation != manualAppOrientation) {
+                manualOrientation = null
+                if (appOrientation != orientation) applyOrientation(appOrientation)
+            }
+            return
+        }
+        if (appOrientation != orientation) applyOrientation(appOrientation)
+    }
+
+    /** Resizes the virtual display and the card to portrait (0) or landscape (1). */
+    private fun applyOrientation(target: Int) {
+        if (isDestroyed || config.windowMode != 0 || !::virtualDisplay.isInitialized) return
+        if (target == orientation) return
+        val fallbackW = config.defaultWindowWidth.dpToPx().toInt()
+        val fallbackH = config.defaultWindowHeight.dpToPx().toInt()
+        val curW = if (lastSurfaceWidth > 0) lastSurfaceWidth else
+            (surfaceView.layoutParams?.width?.takeIf { it > 0 } ?: fallbackW)
+        val curH = if (lastSurfaceHeight > 0) lastSurfaceHeight else
+            (surfaceView.layoutParams?.height?.takeIf { it > 0 } ?: fallbackH)
+        val portraitW = if (orientation == 1) curH else curW
+        val portraitH = if (orientation == 1) curW else curH
+        val targetW = if (target == 1) portraitH else portraitW
+        val targetH = if (target == 1) portraitW else portraitH
+        orientation = target
+        // Ignore stale surface callbacks while the card relayouts.
+        suppressResizeUntil = SystemClock.uptimeMillis() + 400L
+        binding.vSizePreviewer.updateLayoutParams {
+            width = targetW
+            height = targetH
+        }
+        surfaceView.updateLayoutParams {
+            width = targetW
+            height = targetH
+        }
+        if (lastSurfaceWidth != targetW || lastSurfaceHeight != targetH) {
+            runCatching { virtualDisplay.resize(targetW, targetH, newDpi) }
+            lastSurfaceWidth = targetW
+            lastSurfaceHeight = targetH
+            lastSurfaceDpi = newDpi
+            lastSurfaceResizeTime = SystemClock.uptimeMillis()
+        }
+        updateBarControllerVisibility()
+        keepInScreenShortly()
+    }
+
+    private fun keepInScreenShortly() {
+        listOf(60L, 250L, 500L).forEach { delayMs ->
+            binding.root.postDelayed({
+                if (!isDestroyed) keepInScreen(animate = false)
+            }, delayMs)
+        }
+    }
+
+    /** Header button: force the card to the other orientation. */
+    private fun manualRotate() {
+        if (isDestroyed || config.windowMode != 0 || isMini || isCollapsed) return
+        if (!::virtualDisplay.isInitialized) return
+        val target = if (orientation == 0) 1 else 0
+        val appOrientation = hostedAppOrientation()
+        if (appOrientation != null && appOrientation != target) {
+            // App is locked to the current orientation: remember it so the
+            // follower does not undo the user's choice.
+            manualOrientation = target
+            manualAppOrientation = appOrientation
+        } else {
+            manualOrientation = null
+        }
+        applyOrientation(target)
+    }
+
     inner class RotationWatcher : IRotationWatcher.Stub() {
         override fun onRotationChanged(rotation: Int) {
             runMain {
@@ -1180,6 +1346,11 @@ class AppWindow(
     }
 
     fun rotate(rotation: Int) {
+        // With the orientation request ignored the display rotation stays 0 and
+        // orientation is handled by followHostedOrientation(). A rotation event
+        // here only means a ROM without setIgnoreOrientationRequest rotated the
+        // display itself; the old fallback still swaps the card dimensions.
+        if (ignoreOrientationApplied) return
         val isLandscape = rotation == 1 || rotation == 3
         val newOrientation = if (isLandscape) 1 else 0
         // Give the hosted app time to settle after its own rotation instead of
@@ -1254,15 +1425,20 @@ class AppWindow(
 
     private fun resizeVirtualDisplay(width: Int, height: Int) {
         if (isDestroyed || !::virtualDisplay.isInitialized || width <= 0 || height <= 0) return
-        // A resize we caused ourselves while following the display rotation must
-        // not be fed back into the virtual display: that configuration change
-        // restarts the hosted app, which asks for its orientation again, and a
-        // landscape game ends up flipping between portrait and landscape.
+        // Skip stale callbacks fired while the card relayouts after an
+        // orientation change.
         if (SystemClock.uptimeMillis() < suppressResizeUntil) return
-        if (lastSurfaceWidth == width && lastSurfaceHeight == height && lastSurfaceDpi == newDpi) return
-        virtualDisplay.resize(width, height, newDpi)
-        lastSurfaceWidth = width
-        lastSurfaceHeight = height
+        // VirtualDisplay.resize() takes the base (unrotated) size. The display
+        // rotation is normally frozen at 0, but keep the fallback consistent if
+        // a ROM still rotated it.
+        val displayRotation = runCatching { virtualDisplay.display.rotation }.getOrDefault(Surface.ROTATION_0)
+        val rotated = displayRotation == Surface.ROTATION_90 || displayRotation == Surface.ROTATION_270
+        val baseWidth = if (rotated) height else width
+        val baseHeight = if (rotated) width else height
+        if (lastSurfaceWidth == baseWidth && lastSurfaceHeight == baseHeight && lastSurfaceDpi == newDpi) return
+        virtualDisplay.resize(baseWidth, baseHeight, newDpi)
+        lastSurfaceWidth = baseWidth
+        lastSurfaceHeight = baseHeight
         lastSurfaceDpi = newDpi
         lastSurfaceResizeTime = SystemClock.uptimeMillis()
     }

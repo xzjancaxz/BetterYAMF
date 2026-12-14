@@ -164,6 +164,19 @@
                     app:layout_constraintTop_toTopOf="@+id/ibSuper" />
 
                 <ImageButton
+                    android:id="@+id/ibBarRotate"
+                    android:layout_width="30dp"
+                    android:layout_height="28dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Rotate"
+                    android:padding="6dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_win_rotate"
+                    app:layout_constraintBottom_toBottomOf="@+id/ibSuper"
+                    app:layout_constraintStart_toEndOf="@+id/ibBarCollapse"
+                    app:layout_constraintTop_toTopOf="@+id/ibSuper" />
+
+                <ImageButton
                     android:id="@+id/ibBarFullscreen"
                     android:layout_width="30dp"
                     android:layout_height="28dp"

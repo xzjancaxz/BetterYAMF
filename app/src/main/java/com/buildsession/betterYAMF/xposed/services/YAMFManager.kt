@@ -838,8 +838,11 @@ object YAMFManager : IYAMFManager.Stub() {
                 // state classes are not reachable from the gesture hook. Going home
                 // the same way the recents hook does closes it reliably.
                 if (source == SOURCE_GESTURE) {
+                    // Shorter delay: the card is already on screen and the launcher
+                    // finishes its handoff on its own; waiting 300 ms left the
+                    // previous screen visible behind/around the card for a moment.
                     android.os.Handler(android.os.Looper.getMainLooper())
-                        .postDelayed({ pressHomeKey() }, 300)
+                        .postDelayed({ pressHomeKey() }, 100)
                 }
             }
         }
