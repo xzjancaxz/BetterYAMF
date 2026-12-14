@@ -1941,6 +1941,13 @@ class AppWindow(
             if (holder != null && holder.surface.isValid) {
                 virtualDisplay.surface = holder.surface
             }
+            // While the phone is locked the hosted activity is stopped and its
+            // window ends up GONE, so the card stays black. Relaunching it into
+            // the display is what brings it back (verified on device).
+            val cmd = startCmd
+            if (cmd != null && cmd.canStartActivity && !isCollapsed && !isMini) {
+                runCatching { cmd.startAuto(displayId) }
+            }
             binding.root.requestLayout()
             binding.root.invalidate()
             keepInScreen(animate = false)
