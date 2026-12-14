@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.4.0
+
+Tanda centrada en las ventanas flotantes y en el menú lateral: lo que más se
+notaba en el uso diario.
+
+### Ventanas
+- Arreglado el contenido en negro al abrir desde recientes o con el gesto: la
+  app se abre ahora en el display virtual como actividad nueva, que es el único
+  camino que dibuja de verdad en esta ROM.
+- Barra de la ventana con los iconos clásicos de escritorio: colapsar, pantalla
+  completa y cerrar, más los tres puntos como único asa para arrastrar.
+- Fuera el botón de minimizar: su hueco lo ocupa el de colapsar.
+- Las asas de redimensionar se ocultan al recoger la ventana; antes seguían
+  cogiendo toques sobre algo que no se veía.
+- La burbuja minimizada ya se puede arrastrar por toda la pantalla y deja de
+  bloquear los toques de las apps que hay detrás.
+
+### Sidebar
+- El modo espejo ya no invierte el orden de las apps: se voltea el diseño, no
+  la lista.
+- Cambiar el menú de lado con él abierto se aplica al instante, espejo y
+  tarjeta de herramientas incluidos.
+
+### Gesto
+- La esquina solo se activa cuando el gesto se ha armado de verdad: subida y
+  desvío por encima de los umbrales configurados. Antes bastaba soltar dentro
+  del recuadro.
+
 ## 1.3.0
 
 Primera versión estable sobre la línea de previews. Casi todo el trabajo se

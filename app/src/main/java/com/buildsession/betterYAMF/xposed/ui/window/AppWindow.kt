@@ -1559,7 +1559,6 @@ class AppWindow(
             binding.cvappIcon.radius = 24.dpToPx()
             binding.background.visibility = View.GONE
             animateResizeCentered(binding.appIcon, 0, 40.dpToPx().toInt(), 0, 40.dpToPx().toInt()) {
-                Log.i(TAG, "collapsed sizes root=${binding.root.width}x${binding.root.height}" +
                     " measured=${binding.root.measuredWidth}x${binding.root.measuredHeight}" +
                     " cvParent=${binding.cvParent.width}x${binding.cvParent.height}" +
                     " cvBg=${binding.cvBackground.width}x${binding.cvBackground.height}" +
@@ -1942,21 +1941,14 @@ class AppWindow(
         bootstrapSurfaceTexture = null
     }
 
-    private var mAttachTrace = 0
-
     private fun attachRenderingSurfaceIfReady() {
         if (isDestroyed || !::virtualDisplay.isInitialized) return
         when (val view = surfaceView) {
             is SurfaceView -> {
                 if (view.holder.surface.isValid) {
-                    Log.i(TAG, "attach surface: valid, binding virtual display $displayId")
                     virtualDisplay.surface = view.holder.surface
                     releaseBootstrapSurface()
-                    Log.i(TAG, "attach surface: bound=${virtualDisplay.surface?.isValid} size=${view.width}x${view.height}")
                 } else {
-                    if (mAttachTrace++ % 60 == 0) {
-                        Log.i(TAG, "attach surface: not valid yet (try $mAttachTrace) view=${view.width}x${view.height} vis=${view.visibility}")
-                    }
                     binding.root.postDelayed(::attachRenderingSurfaceIfReady, 16L)
                 }
             }

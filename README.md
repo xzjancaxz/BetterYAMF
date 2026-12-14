@@ -1,6 +1,6 @@
 [![Build](https://github.com/xzjancaxz/BetterYAMF/actions/workflows/release.yml/badge.svg)](https://github.com/xzjancaxz/BetterYAMF/actions/workflows/release.yml)
 [![Latest release](https://img.shields.io/github/v/release/xzjancaxz/BetterYAMF?display_name=tag)](https://github.com/xzjancaxz/BetterYAMF/releases)
-[![Changelog](https://img.shields.io/badge/changelog-v1.3.0-blue)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/changelog-v1.4.0-blue)](CHANGELOG.md)
 
 # BetterYAMF
 
@@ -57,8 +57,8 @@ The tagged GitHub release uses the signed `release` variant.
 ## GitHub Actions release
 Push a version tag to build, test, sign, and publish an APK automatically:
 ```bash
-git tag v1.3.0
-git push origin v1.3.0
+git tag v1.4.0
+git push origin v1.4.0
 ```
 
 The workflow also uploads the APK as a workflow artifact. Running it manually from

@@ -112,7 +112,6 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     // Until the settings actually arrive the corner is unknown: aiming at a
     // fixed default made the gesture impossible to arm after a cold boot.
     @Volatile private var configReceived = false
-    private var mMoveTrace = 0
     private val nativeTransition = QuickstepWindowTransition { taskId ->
         AndroidAppHelper.currentApplication().sendBroadcast(
             Intent(YAMFManager.ACTION_OPEN_IN_YAMF).apply {
@@ -195,7 +194,6 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val tisClass = loadClassOrNull("com.android.quickstep.TouchInteractionService")
         if (tisClass != null) {
             nativeAvailable = nativeTransition.install(lpparam.classLoader)
-            log(TAG, "gesture install nativeAvailable=$nativeAvailable pkg=${lpparam.packageName}")
             // Android 17 moved input dispatch out of TouchInteractionService.
             val inputOwnerClass = loadClassOrNull("com.android.quickstep.TouchInteractionHandler") ?: tisClass
             XposedBridge.hookAllMethods(inputOwnerClass, "onInputEvent", object : XC_MethodHook() {
@@ -276,7 +274,6 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             val landscape = mScreenWidth > mScreenHeight
                             mIsPotentialSwipeUp = nativeAvailable && mCurrentTaskId != -1 && event.pointerCount == 1 &&
                                 correctedY > mScreenHeight * if (landscape) .90f else .94f
-                            log(TAG, "down y=$correctedY h=$mScreenHeight potential=$mIsPotentialSwipeUp task=$mCurrentTaskId native=$nativeAvailable")
                             if (mIsPotentialSwipeUp) {
                                 val topInset = (context.getSystemService(android.content.Context.WINDOW_SERVICE) as WindowManager)
                                     .currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
@@ -325,9 +322,6 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             // progress is measured over 60% of the display
                             val needed = (gestureUpPercent / 100f) / .60f
                             val allowClaim = sideways && progress >= needed
-                            if (allowClaim || (mMoveTrace++ % 12) == 0) {
-                                log(TAG, "move prog=$progress need=$needed side=$sideways towardX=$towardX climbed=$climbed allow=$allowClaim corner=$dropCorner")
-                            }
                             nativeTransition.update(
                                 progress,
                                 correctedX - mStartX,
