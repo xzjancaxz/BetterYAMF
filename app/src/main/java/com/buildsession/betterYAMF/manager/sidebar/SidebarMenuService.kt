@@ -476,6 +476,8 @@ class SidebarMenuService() : LifecycleService() {
      * The handle only moves the card up and down. Horizontally it sticks to an
      * edge, and it swaps sides as soon as its centre crosses the middle.
      */
+    private var mDragTrace = 0
+
     private fun handleSidebarDrag() {
         val handle = binding.dragHandle
         val card = binding.llSidebarMenu
@@ -513,12 +515,20 @@ class SidebarMenuService() : LifecycleService() {
                         card.left + intendedX.toInt() + card.width / 2,
                         metrics.widthPixels
                     )
+                    if (mDragTrace++ % 8 == 0) {
+                        android.util.Log.d(
+                            "reYAMF", "side drag intended=$intendedX left=${card.left} " +
+                                "w=${card.width} side=$side onRight=$onRight tx=${card.translationX}"
+                        )
+                    }
                     if (side != onRight) {
                         onRight = side
+                        android.util.Log.d("reYAMF", "side flip -> onRight=$onRight")
                         // Re-apply the whole layout for the new side: the mirror,
                         // the extra tool card and the snap must move together, or
                         // an open menu ends up straddling the middle.
                         applyStoredPosition(onRight)
+                        android.util.Log.d("reYAMF", "after apply tx=${card.translationX} ld=${card.layoutDirection}")
                     }
                     true
                 }
