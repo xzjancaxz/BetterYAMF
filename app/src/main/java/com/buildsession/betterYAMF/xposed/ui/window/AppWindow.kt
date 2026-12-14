@@ -828,6 +828,10 @@ class AppWindow(
             this.width = width
             this.height = height
         }
+        // INVISIBLE still takes part in measurement, and a full-size preview
+        // kept the window as big as the content after collapsing: the whole
+        // invisible area then swallowed touches.
+        binding.vSizePreviewer.visibility = View.GONE
         // During the gesture handoff the task is moved to the virtual display by
         // onVirtualDisplayCreated().  Do not move it while cvParent is still
         // invisible: SurfaceFlinger would briefly expose the task's bootstrap
@@ -1527,6 +1531,7 @@ class AppWindow(
     private fun collapseWindow() {
         isCollapsed = true
         binding.cvParent.setContentPadding(0, 0, 0, 0)
+        binding.vSizePreviewer.visibility = View.GONE
         // The window keeps whatever fixed width it had (a previous resize left
         // it in pixels). Back to wrap_content so it really shrinks to the ball:
         // a half-screen-wide window could not be dragged past the middle.
