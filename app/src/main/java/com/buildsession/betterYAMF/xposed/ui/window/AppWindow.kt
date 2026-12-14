@@ -181,6 +181,7 @@ class AppWindow(
     private var yFlingAnimation: FlingAnimation? = null
     private var lastSurfaceWidth = 0
     private var lastSurfaceHeight = 0
+    @Volatile private var suppressResizeUntil = 0L
     private var lastSurfaceResizeTime = 0L
     private var lastSurfaceDpi = 0
     private var lastTaskSignature: String? = null
@@ -1156,6 +1157,9 @@ class AppWindow(
     fun rotate(rotation: Int) {
         val isLandscape = rotation == 1 || rotation == 3
         val newOrientation = if (isLandscape) 1 else 0
+        // Give the hosted app time to settle after its own rotation instead of
+        // resizing the display underneath it.
+        suppressResizeUntil = SystemClock.uptimeMillis() + 700L
         
         if (orientation != newOrientation) {
             orientation = newOrientation
@@ -1225,6 +1229,11 @@ class AppWindow(
 
     private fun resizeVirtualDisplay(width: Int, height: Int) {
         if (isDestroyed || !::virtualDisplay.isInitialized || width <= 0 || height <= 0) return
+        // A resize we caused ourselves while following the display rotation must
+        // not be fed back into the virtual display: that configuration change
+        // restarts the hosted app, which asks for its orientation again, and a
+        // landscape game ends up flipping between portrait and landscape.
+        if (SystemClock.uptimeMillis() < suppressResizeUntil) return
         if (lastSurfaceWidth == width && lastSurfaceHeight == height && lastSurfaceDpi == newDpi) return
         virtualDisplay.resize(width, height, newDpi)
         lastSurfaceWidth = width
@@ -1918,6 +1927,24 @@ class AppWindow(
             forwardMotionEvent(event)
             return true
         }
+    }
+
+    /**
+     * Called when the device comes back from the lock screen. The virtual display
+     * keeps its surface but stops drawing, so the window showed a black card until
+     * something else forced a redraw.
+     */
+    fun onDeviceUnlocked() {
+        runCatching {
+            if (isDestroyed || !::virtualDisplay.isInitialized) return@runCatching
+            val holder = (surfaceView as? SurfaceView)?.holder
+            if (holder != null && holder.surface.isValid) {
+                virtualDisplay.surface = holder.surface
+            }
+            binding.root.requestLayout()
+            binding.root.invalidate()
+            keepInScreen(animate = false)
+        }.onFailure { Log.w(TAG, "Unable to restore the window after unlocking", it) }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {

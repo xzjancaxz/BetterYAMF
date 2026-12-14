@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.IPackageManagerHidden
 import android.content.pm.PackageManagerHidden
@@ -75,6 +76,9 @@ object YAMFManager : IYAMFManager.Stub() {
     const val SOURCE_TASKBAR = 2
     const val SOURCE_POPUP = 3
     const val SOURCE_GESTURE = 4
+
+    @Volatile private var appListCache: List<AppInfo>? = null
+    private val appListExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private val LAUNCHER_PACKAGES = listOf(
         "com.motorola.launcher3",
@@ -197,6 +201,8 @@ object YAMFManager : IYAMFManager.Stub() {
     fun systemReady() {
         Instances.init(activityManagerService)
         systemContext.registerReceiver(ACTION_OPEN_IN_YAMF, OpenInYAMFBroadcastReceiver)
+        registerAppListInvalidation()
+        registerUnlockWatcher()
         systemContext.registerReceiver(ACTION_CURRENT_TO_WINDOW) { _, _ ->
             currentToWindow()
         }
@@ -607,47 +613,98 @@ object YAMFManager : IYAMFManager.Stub() {
     }
 
     override fun getAppListAsync(callback: IAppListCallback) {
-        runMain {
-            var apps: List<ActivityInfo>
-            val showApps: MutableList<AppInfo> = mutableListOf()
-            val users = mutableMapOf<Int, String>()
-            Instances.userManager.invokeMethodAs<List<UserInfo>>(
-                "getUsers",
-                args(true, true, true),
-                argTypes(java.lang.Boolean.TYPE, java.lang.Boolean.TYPE, java.lang.Boolean.TYPE)
-            )!!
-                .filter { it.isProfile || it.isPrimary }
-                .forEach {
-                    users[it.id] = it.name
+        // Serving from cache makes reopening the app drawer instant. Building it
+        // used to run on system_server's main thread on every open, which is why
+        // it crawled right after unlocking the phone.
+        val cached = appListCache
+        if (cached != null) {
+            runCatching {
+                cached.chunked(5).forEach { chunk ->
+                    callback.onAppListReceived(chunk.toMutableList())
                 }
-
-            users.forEach { usr ->
-                apps = (Instances.packageManager as PackageManagerHidden).queryIntentActivitiesAsUser(
-                    Intent(Intent.ACTION_MAIN).apply {
-                        addCategory(Intent.CATEGORY_LAUNCHER)
-                    }, 0, usr.key
-                ).map {
-                    (Instances.iPackageManager as IPackageManagerHidden).getActivityInfoCompat(
-                        ComponentName(it.activityInfo.packageName, it.activityInfo.name),
-                        0, usr.key
-                    )
-                }
-
-                apps.forEach { activityInfo ->
-                    showApps.add(
-                        AppInfo(
-                            activityInfo, usr.key, usr.value
-                        )
-                    )
-                }
+                callback.onAppListFinished()
             }
-
-            showApps.chunked(5).forEach { chunk ->
-                callback.onAppListReceived(chunk.toMutableList())
-            }
-
-            callback.onAppListFinished()
+            return
         }
+
+        appListExecutor.execute {
+            val list = runCatching { buildAppList() }.getOrDefault(emptyList())
+            if (list.isNotEmpty()) appListCache = list
+            runMain {
+                runCatching {
+                    list.chunked(5).forEach { chunk ->
+                        callback.onAppListReceived(chunk.toMutableList())
+                    }
+                    callback.onAppListFinished()
+                }
+            }
+        }
+    }
+
+    /** Enumerates every launchable activity. Runs off the main thread. */
+    private fun buildAppList(): List<AppInfo> {
+        val showApps = mutableListOf<AppInfo>()
+        val users = mutableMapOf<Int, String>()
+        Instances.userManager.invokeMethodAs<List<UserInfo>>(
+            "getUsers",
+            args(true, true, true),
+            argTypes(java.lang.Boolean.TYPE, java.lang.Boolean.TYPE, java.lang.Boolean.TYPE)
+        )!!
+            .filter { it.isProfile || it.isPrimary }
+            .forEach { users[it.id] = it.name }
+
+        users.forEach { usr ->
+            val apps = (Instances.packageManager as PackageManagerHidden).queryIntentActivitiesAsUser(
+                Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                }, 0, usr.key
+            ).map {
+                (Instances.iPackageManager as IPackageManagerHidden).getActivityInfoCompat(
+                    ComponentName(it.activityInfo.packageName, it.activityInfo.name),
+                    0, usr.key
+                )
+            }
+
+            apps.forEach { activityInfo ->
+                showApps.add(AppInfo(activityInfo, usr.key, usr.value))
+            }
+        }
+        return showApps
+    }
+
+    /** Redraws the open windows when the phone comes back from the lock screen. */
+    private fun registerUnlockWatcher() {
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            systemContext.registerReceiver(object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    activeWindows.values.toList().forEach { window ->
+                        runCatching { window.onDeviceUnlocked() }
+                    }
+                }
+            }, filter, Context.RECEIVER_EXPORTED)
+        }.onFailure { log(TAG, "unlock watcher failed", it) }
+    }
+
+    /** Drops the cached catalogue when the installed apps change. */
+    private fun registerAppListInvalidation() {
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_CHANGED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            }
+            systemContext.registerReceiver(object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    appListCache = null
+                }
+            }, filter, Context.RECEIVER_EXPORTED)
+        }.onFailure { log(TAG, "app list invalidation receiver failed", it) }
     }
 
     //Might be useful in the future
