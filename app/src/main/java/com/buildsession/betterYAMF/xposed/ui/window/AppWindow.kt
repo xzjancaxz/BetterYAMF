@@ -70,6 +70,7 @@ import com.buildsession.betterYAMF.databinding.WindowAppBinding
 import com.buildsession.betterYAMF.xposed.services.YAMFManager
 import com.buildsession.betterYAMF.xposed.services.YAMFManager.config
 import com.buildsession.betterYAMF.xposed.utils.AppInfoCache
+import com.buildsession.betterYAMF.xposed.utils.startAuto
 import com.buildsession.betterYAMF.xposed.utils.Instances
 import com.buildsession.betterYAMF.xposed.utils.TipUtil
 import com.buildsession.betterYAMF.xposed.utils.animateAlpha
