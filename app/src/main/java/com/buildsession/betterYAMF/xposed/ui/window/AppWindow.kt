@@ -1291,8 +1291,10 @@ class AppWindow(
     private fun keepInScreenAfterRotation(rotation: Int, pass: Int = 0) {
         binding.root.postOnAnimation {
             keepInScreen(animate = false, expectedRotation = rotation)
-            if (pass < 2) {
-                binding.root.postDelayed({ keepInScreenAfterRotation(rotation, pass + 1) }, 32L)
+            // A landscape app takes a while to rebuild its window, so clamping
+            // only during the first frames left the card hanging off the edge.
+            if (pass < 5) {
+                binding.root.postDelayed({ keepInScreenAfterRotation(rotation, pass + 1) }, 180L)
             }
         }
     }
@@ -2009,6 +2011,9 @@ class AppWindow(
             return
         }
         resizeVirtualDisplay(width, height)
+        // The window usually grows with the new surface; make sure it still fits.
+        binding.root.postDelayed({ keepInScreen(animate = false) }, 120L)
+        binding.root.postDelayed({ keepInScreen(animate = false) }, 400L)
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
