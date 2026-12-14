@@ -1559,13 +1559,6 @@ class AppWindow(
             binding.cvappIcon.radius = 24.dpToPx()
             binding.background.visibility = View.GONE
             animateResizeCentered(binding.appIcon, 0, 40.dpToPx().toInt(), 0, 40.dpToPx().toInt()) {
-                    " measured=${binding.root.measuredWidth}x${binding.root.measuredHeight}" +
-                    " cvParent=${binding.cvParent.width}x${binding.cvParent.height}" +
-                    " cvBg=${binding.cvBackground.width}x${binding.cvBackground.height}" +
-                    " bg=${binding.background.width} bgVis=${binding.background.visibility}" +
-                    " cvIcon=${binding.cvappIcon.width}x${binding.cvappIcon.height}" +
-                    " mask=${binding.rootClickMask.width}x${binding.rootClickMask.height}" +
-                    " surface=${surfaceView.width}x${surfaceView.height}")
                 keepInScreen()
             }
 
