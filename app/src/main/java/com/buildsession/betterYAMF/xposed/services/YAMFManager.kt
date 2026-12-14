@@ -672,20 +672,30 @@ object YAMFManager : IYAMFManager.Stub() {
         return showApps
     }
 
+    @Volatile private var lastUnlockHandled = 0L
+
     /** Redraws the open windows when the phone comes back from the lock screen. */
     private fun registerUnlockWatcher() {
         runCatching {
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_USER_PRESENT)
-                addAction(Intent.ACTION_SCREEN_ON)
-            }
+            // Only ACTION_USER_PRESENT on purpose. Reacting to ACTION_SCREEN_ON
+            // started the hosted apps while the keyguard was still up; the
+            // unlock transition that followed then waited for a window that was
+            // not drawing and timed out, leaving it invisible.
             systemContext.registerReceiver(object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
-                    activeWindows.values.toList().forEach { window ->
-                        runCatching { window.onDeviceUnlocked() }
-                    }
+                    val now = SystemClock.uptimeMillis()
+                    // Some ROMs send USER_PRESENT more than once per unlock.
+                    if (now - lastUnlockHandled < 1500L) return
+                    lastUnlockHandled = now
+                    // Let the keyguard transition finish before touching the
+                    // virtual displays.
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        activeWindows.values.toList().forEach { window ->
+                            runCatching { window.onDeviceUnlocked() }
+                        }
+                    }, 600L)
                 }
-            }, filter, Context.RECEIVER_EXPORTED)
+            }, IntentFilter(Intent.ACTION_USER_PRESENT), Context.RECEIVER_EXPORTED)
         }.onFailure { log(TAG, "unlock watcher failed", it) }
     }
 

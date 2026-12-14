@@ -71,6 +71,7 @@ import com.buildsession.betterYAMF.xposed.services.YAMFManager
 import com.buildsession.betterYAMF.xposed.services.YAMFManager.config
 import com.buildsession.betterYAMF.xposed.utils.AppInfoCache
 import com.buildsession.betterYAMF.xposed.utils.startAuto
+import com.buildsession.betterYAMF.xposed.utils.startActivity
 import com.buildsession.betterYAMF.xposed.utils.Instances
 import com.buildsession.betterYAMF.xposed.utils.TipUtil
 import com.buildsession.betterYAMF.xposed.utils.animateAlpha
@@ -105,6 +106,8 @@ class AppWindow(
     companion object {
         const val TAG = "reYAMF_AppWindow"
         const val ACTION_RESET_ALL_WINDOW = "com.buildsession.betterYAMF.ui.window.action.ACTION_RESET_ALL_WINDOW"
+        /** A cold app can take several seconds to create its task; never tear down the window before this. */
+        private const val HOSTED_TASK_GRACE_MS = 5000L
     }
 
     lateinit var binding: WindowAppBinding
@@ -182,6 +185,7 @@ class AppWindow(
     private var yFlingAnimation: FlingAnimation? = null
     private var lastSurfaceWidth = 0
     private var lastSurfaceHeight = 0
+    private val createdAt = SystemClock.uptimeMillis()
     @Volatile private var suppressResizeUntil = 0L
     private var lastSurfaceResizeTime = 0L
     private var lastSurfaceDpi = 0
@@ -774,14 +778,28 @@ class AppWindow(
                 setDefaultBufferSize(initialWidth, initialHeight)
             }
             bootstrapSurface = Surface(bootstrapSurfaceTexture)
-            virtualDisplay = Instances.displayManager.createVirtualDisplay(
-                "yamf${System.currentTimeMillis()}",
+            val displayName = "yamf${System.currentTimeMillis()}"
+            val baseFlags = effectiveFlags or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+            fun createWith(vdFlags: Int) = Instances.displayManager.createVirtualDisplay(
+                displayName,
                 initialWidth,
                 initialHeight,
                 newDpi.coerceAtLeast(72),
                 bootstrapSurface,
-                effectiveFlags
+                vdFlags
             )
+            // A private virtual display (the default) is only visible to the
+            // system uid that created it. Games using Play Games resolve their
+            // display from the Google Play Services process: the lookup returned
+            // null and the game crashed on launch ("display must not be null").
+            // A public display is visible to every app, like a real secondary
+            // screen. If the ROM refuses the flag, fall back to a private one.
+            virtualDisplay = runCatching {
+                createWith(baseFlags or DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC)
+            }.getOrElse { error ->
+                Log.w(TAG, "Public virtual display not allowed, using a private one", error)
+                createWith(baseFlags)
+            }
             lastSurfaceWidth = initialWidth
             lastSurfaceHeight = initialHeight
             lastSurfaceDpi = newDpi
@@ -1108,7 +1126,8 @@ class AppWindow(
                 }
                 if (pass < 2) delay(350L)
             }
-            if (!isDestroyed && token == hostedTaskValidationToken) onDestroy()
+            if (!isDestroyed && token == hostedTaskValidationToken &&
+                SystemClock.uptimeMillis() - createdAt >= HOSTED_TASK_GRACE_MS) onDestroy()
         }
     }
 
@@ -1117,17 +1136,22 @@ class AppWindow(
         if (hostedTaskWatchdogStarted || isDestroyed || config.windowMode != 0 || displayId <= 0) return
         hostedTaskWatchdogStarted = true
         mainScope.launch {
-            delay(1800L)
+            delay(2500L)
             var emptyChecks = 0
             while (!isDestroyed) {
                 val hostedTask = findHostedTask()
                 if (hostedTask == null) {
-                    emptyChecks++
-                    if (emptyChecks >= 2) {
-                        onDestroy()
-                        return@launch
+                    // A cold app can need a few seconds to create its task.
+                    // Destroying the window earlier made slow apps look like
+                    // they never opened.
+                    if (SystemClock.uptimeMillis() - createdAt >= HOSTED_TASK_GRACE_MS) {
+                        emptyChecks++
+                        if (emptyChecks >= 2) {
+                            onDestroy()
+                            return@launch
+                        }
                     }
-                    delay(350L)
+                    delay(500L)
                 } else {
                     currentTaskId = hostedTask.taskId
                     emptyChecks = 0
@@ -1945,11 +1969,24 @@ class AppWindow(
                 virtualDisplay.surface = holder.surface
             }
             // While the phone is locked the hosted activity is stopped and its
-            // window ends up GONE, so the card stays black. Relaunching it into
-            // the display is what brings it back (verified on device).
-            val cmd = startCmd
-            if (cmd != null && cmd.canStartActivity && !isCollapsed && !isMini) {
-                runCatching { cmd.startAuto(displayId) }
+            // window ends up GONE, so the card stays black. Starting it again
+            // without flags is delivered to the stuck instance without redrawing
+            // it; CLEAR_TOP recreates the visible activity (or delivers the
+            // intent to a singleTask one) so it draws again. The current top
+            // activity is used so the user stays on the same screen.
+            val hosted = findHostedTask()
+            val component = hosted?.topActivity ?: hosted?.baseActivity ?: startCmd?.componentName
+            val userId = startCmd?.userId ?: 0
+            if (component != null) {
+                runCatching {
+                    startActivity(
+                        Instances.systemContext,
+                        component,
+                        userId,
+                        displayId,
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                }.onFailure { Log.w(TAG, "Unable to relaunch $component after unlocking", it) }
             }
             binding.root.requestLayout()
             binding.root.invalidate()

@@ -59,12 +59,19 @@ val emptyContextParams = ContextParams.Builder().build()
 
 fun Context.createContext() = createContext(emptyContextParams)
 
-fun startActivity(context: Context, componentName: ComponentName, userId: Int, displayId: Int) {
+fun startActivity(
+    context: Context,
+    componentName: ComponentName,
+    userId: Int,
+    displayId: Int,
+    extraFlags: Int = 0
+) {
     context.invokeMethod(
         "startActivityAsUser",
         args(
             Intent().apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (extraFlags != 0) addFlags(extraFlags)
                 component = componentName
                 `package` = component!!.packageName
                 // ACTION_VIEW made apps treat the launch as a deep link. Games with
