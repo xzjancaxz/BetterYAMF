@@ -781,7 +781,9 @@ object YAMFManager : IYAMFManager.Stub() {
                     stableTicks = 0
                 }
                 val elapsed = SystemClock.uptimeMillis() - startedAt
-                if ((elapsed >= 450L && stableTicks >= 3) || elapsed >= 1100L) {
+                // Rotation is applied in WMS and the transition still takes
+                // ~200ms to finish; five stable ticks (~250ms) leave margin.
+                if ((elapsed >= 450L && stableTicks >= 5) || elapsed >= 1200L) {
                     createWindow(cmd)
                 } else {
                     handler.postDelayed(this, 50L)
