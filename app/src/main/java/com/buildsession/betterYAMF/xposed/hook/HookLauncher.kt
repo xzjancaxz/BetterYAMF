@@ -210,6 +210,21 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val tisClass = loadClassOrNull("com.android.quickstep.TouchInteractionService")
         if (tisClass != null) {
             nativeAvailable = nativeTransition.install(lpparam.classLoader)
+            // Register the settings receiver and ask for the config as soon as
+            // the service exists. Waiting for the first onInputEvent was not
+            // reliable on this launcher when the process restarted, which left
+            // the hooks disabled until a settings change arrived.
+            XposedBridge.hookAllMethods(tisClass, "onCreate", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val service = param.thisObject as? android.app.Service ?: return
+                    val app = service.application ?: return
+                    runCatching {
+                        ensureConfigReceiver(app)
+                        ensureForceNormalReceiver(app)
+                        if (!configReceived) requestLauncherConfig(app, force = true)
+                    }.onFailure { error -> log(TAG, "service config init failed", error) }
+                }
+            })
             // Android 17 moved input dispatch out of TouchInteractionService.
             val inputOwnerClass = loadClassOrNull("com.android.quickstep.TouchInteractionHandler") ?: tisClass
             XposedBridge.hookAllMethods(inputOwnerClass, "onInputEvent", object : XC_MethodHook() {
@@ -456,6 +471,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 if (intent != null) applyLauncherConfig(intent)
             }
             configReceiverReady = true
+            log(TAG, "config receiver registered")
         }.onFailure { log(TAG, "config receiver failed", it) }
         if (!configReceiverReady) return
         requestLauncherConfig(app, force = true)
@@ -469,6 +485,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val now = SystemClock.uptimeMillis()
         if (!force && now - lastConfigRequestAt < 1500L) return
         lastConfigRequestAt = now
+        log(TAG, "requesting launcher config sender=${app.packageName}")
         runCatching {
             app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
                 putExtra("sender", app.packageName)
