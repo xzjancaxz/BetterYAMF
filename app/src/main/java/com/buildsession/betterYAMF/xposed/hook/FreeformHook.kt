@@ -19,7 +19,6 @@ object FreeformHook {
 
     fun init(classLoader: ClassLoader) {
         runCatching { hookRelaunch(classLoader) }.onFailure { log(TAG, "hookRelaunch failed", it) }
-        runCatching { hookAdditionalRelaunchPoints(classLoader) }.onFailure { log(TAG, "hookAdditionalRelaunchPoints failed", it) }
         // Smooth Freeform now uses the native freeform window with its own
         // system decorations/controls; the fullscreen-config spoofing and task
         // surface scaling belonged to the old YAMF overlay approach and are no
@@ -72,40 +71,12 @@ object FreeformHook {
         }
     }
 
-    private fun hookAdditionalRelaunchPoints(classLoader: ClassLoader) {
-        val activityRecordClass = classLoader.loadClass("com.android.server.wm.ActivityRecord")
-
-        // Hook all overloads of ensureActivityConfiguration
-        runCatching {
-            activityRecordClass.declaredMethods.forEach { method ->
-                if (method.name == "ensureActivityConfiguration") {
-                    XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            if (param.result == true && shouldForcePreventRelaunch(param.thisObject)) {
-                                param.result = false
-                            }
-                        }
-                    })
-                }
-            }
-        }
-
-        // Hook all overloads of relaunchActivityLocked to log and potentially suppress
-        runCatching {
-            activityRecordClass.declaredMethods.forEach { method ->
-                if (method.name == "relaunchActivityLocked") {
-                    XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (shouldForcePreventRelaunch(param.thisObject)) {
-                                log(TAG, "Suppressing relaunchActivityLocked for ${param.thisObject}")
-                                param.result = null // Skip original method
-                            }
-                        }
-                    })
-                }
-            }
-        }
-    }
+    // Intentionally no ensureActivityConfiguration/relaunchActivityLocked hook:
+    // shouldRelaunchLocked() returning false already makes ensureActivityConfiguration()
+    // skip the relaunch and deliver a configuration change instead (returning true).
+    // Forcing ensureActivityConfiguration() to return false made callers believe the
+    // activity had been relaunched, which left the resumed activity without a visible
+    // window (black screen) after navigating back from a sub-activity.
 
     private fun hookConfigSpoofing(classLoader: ClassLoader) {
         val taskFragmentClass = classLoader.loadClass("com.android.server.wm.TaskFragment")
