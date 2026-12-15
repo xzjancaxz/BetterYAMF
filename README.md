@@ -1,6 +1,6 @@
 [![Build](https://github.com/xzjancaxz/BetterYAMF/actions/workflows/release.yml/badge.svg)](https://github.com/xzjancaxz/BetterYAMF/actions/workflows/release.yml)
 [![Latest release](https://img.shields.io/github/v/release/xzjancaxz/BetterYAMF?display_name=tag)](https://github.com/xzjancaxz/BetterYAMF/releases)
-[![Changelog](https://img.shields.io/badge/changelog-v1.4.0-blue)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/changelog-v1.5.0-blue)](CHANGELOG.md)
 
 # BetterYAMF
 
@@ -23,6 +23,7 @@ A performance-focused fork of [reYAMF](https://github.com/JuanArton/reYAMF), wit
 - All reYAMF features are supported.
 
 ## My Changes
+- **1.5.0**: floating windows get automatic/manual rotation, a pin button with an opacity slider, reliable close/unlock behaviour and a resize gesture that no longer loops between orientations.
 - **1.3.0**: sidebar width and transparency now apply live, the bar can be dragged anywhere on screen, favourites are a two-column grid with a ten app limit, and the three dots open an embedded app picker with search.
 - **1.3.0**: the freeform gesture can drop into any of the four corners, and the height/sideways thresholds are adjustable in Settings.
 - **1.3.0**: resizing from the bottom-left corner keeps the right edge fixed, and the drag no longer re-lays out the app on every touch sample.
@@ -57,8 +58,8 @@ The tagged GitHub release uses the signed `release` variant.
 ## GitHub Actions release
 Push a version tag to build, test, sign, and publish an APK automatically:
 ```bash
-git tag v1.4.0
-git push origin v1.4.0
+git tag v1.5.0
+git push origin v1.5.0
 ```
 
 The workflow also uploads the APK as a workflow artifact. Running it manually from
