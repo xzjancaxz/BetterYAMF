@@ -237,6 +237,9 @@ class AppWindow(
     private var hostedTaskValidationToken = 0
     private var hostedTaskWatchdogStarted = false
     private var smoothTouchListener: Any? = null
+    private var smoothInsetX = 0
+    private var smoothInsetY = 0
+    private var smoothInsetReady = false
 
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -299,6 +302,7 @@ class AppWindow(
                 binding.viewSurface.visibility = View.GONE
             }
         }
+        setupTouchableRegionListener()
 
         // SurfaceView owns a separate compositor layer; the CardView's radius alone
         // cannot clip it. Extend the outline above the content to round only the bottom.
@@ -780,11 +784,13 @@ class AppWindow(
             binding.ibBarCollapse.visibility = View.GONE
             binding.ibBarRotate.visibility = View.GONE
             binding.ibBarPin.visibility = View.GONE
-            setupSmoothTouchableRegion()
             binding.cvParent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 if (config.windowMode == 1 && !isDestroyed) updateSmoothBounds()
             }
-            binding.cvParent.post(::updateSmoothBounds)
+            binding.cvParent.post {
+                refreshSmoothWindowInset()
+                updateSmoothBounds()
+            }
         }
         
         context.registerReceiver(broadcastReceiver, IntentFilter(ACTION_RESET_ALL_WINDOW), Context.RECEIVER_NOT_EXPORTED)
@@ -832,6 +838,14 @@ class AppWindow(
             originalWidth = binding.cvParent.width
             originalHeight = binding.cvParent.height
             binding.cvParent.visibility = View.VISIBLE
+            if (config.windowMode == 1) {
+                binding.root.post {
+                    if (!isDestroyed) {
+                        refreshSmoothWindowInset()
+                        updateSmoothBounds()
+                    }
+                }
+            }
 
             if (fromGesture) {
                 setBackgroundWrapContent()
@@ -944,6 +958,7 @@ class AppWindow(
             }
         }
         updatePinState()
+        binding.root.requestLayout()
     }
 
     private fun applyWindowOpacity(sliderValue: Float) {
@@ -1086,21 +1101,35 @@ class AppWindow(
         }
     }
 
+    private fun refreshSmoothWindowInset() {
+        if (config.windowMode != 1 || isDestroyed || !binding.root.isAttachedToWindow) return
+        val rootLoc = IntArray(2)
+        binding.root.getLocationOnScreen(rootLoc)
+        val lp = binding.root.layoutParams as? WindowManager.LayoutParams ?: return
+        // The overlay window frame is offset from params.x/y by the system bar
+        // inset (106 px on this phone); remember that offset without relying on
+        // getLocationOnScreen while dragging/resizing.
+        if (rootLoc[0] == 0 && rootLoc[1] == 0 && (lp.x != 0 || lp.y != 0)) return
+        smoothInsetX = rootLoc[0] - lp.x
+        smoothInsetY = rootLoc[1] - lp.y
+        smoothInsetReady = true
+    }
+
     private fun updateSmoothBounds() {
         if (config.windowMode != 1 || currentTaskId == -1 || isDestroyed) return
         if (isMini || isCollapsed || isUserResizing) return
+        if (!smoothInsetReady) refreshSmoothWindowInset()
+        if (!smoothInsetReady) return
         val location = IntArray(2)
         binding.cvParent.getLocationInWindow(location)
         val lp = binding.root.layoutParams as? WindowManager.LayoutParams
         val baseX = lp?.x ?: 0
         val baseY = lp?.y ?: 0
         val headerHeight = binding.ibSuper.height.takeIf { it > 0 } ?: 28.dpToPx().toInt()
-        // The hosted task fills the content area below the header; the overlay
-        // header (and bottom handle) sit outside it. Use the window params and
-        // the in-window offset rather than getLocationOnScreen(): the latter is
-        // stale right after updateViewLayout during drags/resizes.
-        val left = baseX + location[0]
-        val top = baseY + location[1] + headerHeight
+        // Content rect below the header: window params + window frame inset +
+        // in-window offset of the card.
+        val left = baseX + smoothInsetX + location[0]
+        val top = baseY + smoothInsetY + location[1] + headerHeight
         val width = binding.cvParent.width
         val height = binding.cvParent.height - headerHeight
         if (width <= 0 || height <= 0) return
@@ -1113,12 +1142,15 @@ class AppWindow(
     }
 
     /**
-     * Smooth Freeform overlay: only the chrome (header, bottom handle and resize
-     * handles) may consume touches; the transparent content area must let
-     * touches pass through to the freeform task window underneath.
+     * Internal-insets touch region:
+     * - Smooth Freeform: only the chrome (header, handle, resize handles) consumes
+     *   touches; the transparent content area passes them to the freeform task.
+     * - Pinned legacy window: only the header (unpin button) and the bottom
+     *   opacity handle consume touches; the window content passes touches
+     *   through to the normal screen behind while the hosted app keeps running.
+     * - Unpinned legacy window: default full-frame touch region.
      */
-    private fun setupSmoothTouchableRegion() {
-        if (config.windowMode != 1) return
+    private fun setupTouchableRegionListener() {
         runCatching {
             val vto = binding.root.viewTreeObserver
             val listenerClass = Class.forName(
@@ -1132,38 +1164,55 @@ class AppWindow(
                         if (args != null && args.isNotEmpty()) {
                             runCatching {
                                 val info = args[0]
-                                val region = android.graphics.Region()
-                                if (isCollapsed || isMini ||
-                                    binding.clSuperLayout.visibility == View.VISIBLE
-                                ) {
-                                    val w = binding.root.width
-                                    val h = binding.root.height
-                                    if (w > 0 && h > 0) {
-                                        region.union(android.graphics.Rect(0, 0, w, h))
+                                when {
+                                    config.windowMode == 1 -> {
+                                        val region = android.graphics.Region()
+                                        if (isCollapsed || isMini ||
+                                            binding.clSuperLayout.visibility == View.VISIBLE
+                                        ) {
+                                            val w = binding.root.width
+                                            val h = binding.root.height
+                                            if (w > 0 && h > 0) {
+                                                region.union(android.graphics.Rect(0, 0, w, h))
+                                            }
+                                        } else {
+                                            addTouchableRect(region, binding.ibSuper)
+                                            addTouchableRect(region, binding.rlBarControllerBottom)
+                                            addTouchableRect(region, binding.ibLeftResize)
+                                            addTouchableRect(region, binding.ibRightResize)
+                                        }
+                                        XposedHelpers.callMethod(info, "setTouchableInsets", 3)
+                                        (XposedHelpers.getObjectField(
+                                            info, "touchableRegion"
+                                        ) as? android.graphics.Region)?.set(region)
                                     }
-                                } else {
-                                    addTouchableRect(region, binding.ibSuper)
-                                    addTouchableRect(region, binding.rlBarControllerBottom)
-                                    addTouchableRect(region, binding.ibLeftResize)
-                                    addTouchableRect(region, binding.ibRightResize)
+                                    isPinned && !isCollapsed && !isMini -> {
+                                        val region = android.graphics.Region()
+                                        addTouchableRect(region, binding.ibSuper)
+                                        addTouchableRect(region, binding.rlBarControllerBottom)
+                                        XposedHelpers.callMethod(info, "setTouchableInsets", 3)
+                                        (XposedHelpers.getObjectField(
+                                            info, "touchableRegion"
+                                        ) as? android.graphics.Region)?.set(region)
+                                    }
+                                    else -> {
+                                        // TOUCHABLE_INSETS_FRAME = 0 (default full window)
+                                        XposedHelpers.callMethod(info, "setTouchableInsets", 0)
+                                    }
                                 }
-                                XposedHelpers.callMethod(info, "setTouchableInsets", 3)
-                                (XposedHelpers.getObjectField(
-                                    info, "touchableRegion"
-                                ) as? android.graphics.Region)?.set(region)
                             }
                         }
                         null
                     }
                     "hashCode" -> System.identityHashCode(proxyObj)
                     "equals" -> proxyObj === args?.getOrNull(0)
-                    "toString" -> "BetterYAMFSmoothTouchRegion"
+                    "toString" -> "BetterYAMFTouchRegion"
                     else -> null
                 }
             }
             XposedHelpers.callMethod(vto, "addOnComputeInternalInsetsListener", listener)
             smoothTouchListener = listener
-        }.onFailure { Log.w(TAG, "Unable to install smooth touchable region", it) }
+        }.onFailure { Log.w(TAG, "Unable to install touchable region listener", it) }
     }
 
     private fun addTouchableRect(region: android.graphics.Region, view: View) {
@@ -1197,8 +1246,14 @@ class AppWindow(
      * tint. Transparent/unknown colors fall back to the default dark header.
      */
     private fun applyControllerColors(backgroundColor: Int) {
-        if (config.coloredController && Color.alpha(backgroundColor) != 0) {
-            val headerColor = ColorUtils.setAlphaComponent(backgroundColor, 0xFF)
+        val headerColor = ColorUtils.setAlphaComponent(backgroundColor, 0xFF)
+        // Light/white task backgrounds (many games/apps use a white window
+        // background) would give a white top bar, which looks wrong next to the
+        // dark window chrome. Keep the default dark header for those and only
+        // tint the header for dark/coloured task backgrounds.
+        val useColoredHeader = config.coloredController && Color.alpha(backgroundColor) != 0 &&
+            !MaterialColors.isColorLight(headerColor)
+        if (useColoredHeader) {
             binding.ibSuper.backgroundTintList = ColorStateList.valueOf(headerColor)
             val darkTheme = (context.resources.configuration.uiMode and
                 Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -1698,6 +1753,14 @@ class AppWindow(
     private fun keepInScreenAfterRotation(rotation: Int, pass: Int = 0) {
         binding.root.postOnAnimation {
             keepInScreen(animate = false, expectedRotation = rotation)
+            if (pass == 0 && config.windowMode == 1) {
+                binding.root.postDelayed({
+                    if (!isDestroyed) {
+                        refreshSmoothWindowInset()
+                        updateSmoothBounds()
+                    }
+                }, 350L)
+            }
             // A landscape app takes a while to rebuild its window, so clamping
             // only during the first frames left the card hanging off the edge.
             if (pass < 5) {
