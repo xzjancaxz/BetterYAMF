@@ -38,6 +38,7 @@ import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.SurfaceControl
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.TextureView
@@ -237,6 +238,7 @@ class AppWindow(
     private var hostedTaskValidationToken = 0
     private var hostedTaskWatchdogStarted = false
     private var smoothTouchListener: Any? = null
+    private val trustedOverlayPrivateFlag = 0x20000000
     private var smoothInsetX = 0
     private var smoothInsetY = 0
     private var smoothInsetReady = false
@@ -439,9 +441,14 @@ class AppWindow(
             Instances.windowManager.addView(bindingRightBackGesture.root, paramsBgR)
         }
 
+        // Mark the overlay window as a trusted overlay so touches passing
+        // through the excluded content region are not blocked by Android's
+        // untrusted-touch occlusion check when the window is pinned.
+        params.privateFlags = params.privateFlags or trustedOverlayPrivateFlag
         binding.root.let { layout ->
             Instances.windowManager.addView(layout, params)
         }
+        binding.root.post { markSurfaceTrustedOverlay() }
         runCatching {
             Instances.iWindowManager.watchRotation(screenRotationWatcher, Display.DEFAULT_DISPLAY)
         }.onFailure { error ->
@@ -2477,7 +2484,22 @@ class AppWindow(
         }.onFailure { Log.w(TAG, "Unable to restore the window after unlocking", it) }
     }
 
+    private fun markSurfaceTrustedOverlay() {
+        if (isDestroyed || config.surfaceView != 0) return
+        val view = surfaceView as? SurfaceView ?: return
+        runCatching {
+            val sc = XposedHelpers.callMethod(view, "getSurfaceControl") as? SurfaceControl
+                ?: return@runCatching
+            if (!sc.isValid) return@runCatching
+            val tx = Class.forName("android.view.SurfaceControl\$Transaction")
+                .getDeclaredConstructor().newInstance()
+            XposedHelpers.callMethod(tx, "setTrustedOverlay", sc, true)
+            XposedHelpers.callMethod(tx, "apply")
+        }.onFailure { Log.w(TAG, "Unable to mark SurfaceView as trusted overlay", it) }
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) {
+        markSurfaceTrustedOverlay()
         if (!isDestroyed && ::virtualDisplay.isInitialized) {
             virtualDisplay.surface = holder.surface
             releaseBootstrapSurface()
