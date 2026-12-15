@@ -16,6 +16,8 @@ public interface IActivityTaskManager extends IInterface {
 
     ActivityManager.TaskDescription getTaskDescription(int taskId) throws RemoteException;
 
+    List<ActivityTaskManager.RootTaskInfo> getAllRootTaskInfos() throws RemoteException;
+
     List<ActivityTaskManager.RootTaskInfo> getAllRootTaskInfosOnDisplay(int displayId) throws RemoteException;
 
     abstract class Stub extends Binder implements IActivityTaskManager {
