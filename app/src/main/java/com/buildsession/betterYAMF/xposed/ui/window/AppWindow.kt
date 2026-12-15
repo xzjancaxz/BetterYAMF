@@ -970,11 +970,6 @@ class AppWindow(
         binding.ibBarCapture.visibility = if (isPinned) View.GONE else View.VISIBLE
         binding.ibBarBack.isEnabled = !isPinned
         binding.ibBarCapture.isEnabled = !isPinned
-        val barHeight = (if (isPinned) 24 else 28).dpToPx().toInt()
-        val barParams = binding.rlBarControllerBottom.layoutParams
-        if (barParams != null && barParams.height != barHeight) {
-            binding.rlBarControllerBottom.updateLayoutParams { height = barHeight }
-        }
         // While pinned the window is fixed: resizing, minimising, fullscreen and
         // closing are disabled and shown in dim grey.
         val headerButtons = listOf(
@@ -2539,6 +2534,7 @@ class AppWindow(
 
     private fun sendBackKeyToHostedWindow() {
         if (isDestroyed || isPinned || displayId < 0) return
+        YAMFManager.markSyntheticBack(displayId)
         val now = SystemClock.uptimeMillis()
         val events = arrayOf(
             KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0),

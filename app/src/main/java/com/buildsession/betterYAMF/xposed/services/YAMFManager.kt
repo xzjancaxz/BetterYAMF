@@ -58,6 +58,28 @@ import java.util.concurrent.atomic.AtomicInteger
 
 
 object YAMFManager : IYAMFManager.Stub() {
+    @Volatile
+    private var lastSyntheticBackDisplayId: Int = -1
+
+    @Volatile
+    private var lastSyntheticBackUptime: Long = 0L
+
+    /** Remember that the floating-window Back button injected a synthetic back
+     *  key on [displayId]; used to stop a root activity finish from closing the
+     *  hosted app when there is no more in-app history. */
+    fun markSyntheticBack(displayId: Int) {
+        lastSyntheticBackDisplayId = displayId
+        lastSyntheticBackUptime = SystemClock.uptimeMillis()
+    }
+
+    fun isRecentSyntheticBackForDisplay(displayId: Int, windowMs: Long = 3000L): Boolean {
+        if (displayId <= 0) return false
+        val now = SystemClock.uptimeMillis()
+        return lastSyntheticBackDisplayId == displayId &&
+            now >= lastSyntheticBackUptime &&
+            now - lastSyntheticBackUptime <= windowMs
+    }
+
     private const val TAG = "BetterYAMFManager"
 
     const val ACTION_GET_LAUNCHER_CONFIG = "com.buildsession.betterYAMF.ACTION_GET_LAUNCHER_CONFIG"

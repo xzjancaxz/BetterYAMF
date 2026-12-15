@@ -208,6 +208,55 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
         }
 
         runCatching {
+            val activityRecordClass = XposedHelpers.findClass(
+                "com.android.server.wm.ActivityRecord",
+                lpparam.classLoader
+            )
+            XposedBridge.hookAllMethods(
+                activityRecordClass,
+                "finishIfPossible",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        runCatching {
+                            val record = param.thisObject ?: return@runCatching
+                            val displayId = XposedHelpers.callMethod(record, "getDisplayId") as? Int
+                                ?: return@runCatching
+                            if (!YAMFManager.isRecentSyntheticBackForDisplay(displayId)) {
+                                return@runCatching
+                            }
+                            val task = XposedHelpers.callMethod(record, "getTask")
+                                ?: return@runCatching
+                            // Walk activities below this one and check whether any
+                            // non-finishing activity would remain after this finish.
+                            var below = XposedHelpers.callMethod(task, "getActivityBelow", record)
+                            var hasLiveBelow = false
+                            var guard = 0
+                            while (below != null && guard++ < 32) {
+                                val finishing = runCatching {
+                                    XposedHelpers.getBooleanField(below, "finishing")
+                                }.getOrDefault(false)
+                                if (!finishing) {
+                                    hasLiveBelow = true
+                                    break
+                                }
+                                below = XposedHelpers.callMethod(task, "getActivityBelow", below)
+                            }
+                            if (!hasLiveBelow) {
+                                // No more in-app history: keep the hosted activity
+                                // and the floating window alive.
+                                param.result = 0 // ActivityRecord.FINISH_RESULT_CANCELLED
+                            }
+                        }.onFailure {
+                            log(TAG, "Back-finish suppression hook failed", it)
+                        }
+                    }
+                }
+            )
+        }.onFailure {
+            log(TAG, "Unable to hook ActivityRecord.finishIfPossible; back button may close apps", it)
+        }
+
+        runCatching {
             val clazz = XposedHelpers.findClass(
                 "com.android.server.wm.InputMonitor",
                 lpparam.classLoader
