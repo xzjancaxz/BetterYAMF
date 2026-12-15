@@ -106,43 +106,71 @@ object FreeformHook {
 
     private fun hookConfigSpoofing(classLoader: ClassLoader) {
         val taskFragmentClass = classLoader.loadClass("com.android.server.wm.TaskFragment")
-        
-        XposedHelpers.findAndHookMethod(taskFragmentClass, "computeConfigResourceOverrides",
-            Configuration::class.java,
-            Configuration::class.java,
-            "com.android.server.wm.TaskFragment\$ConfigOverrideHint",
+
+        // Android 14 has no TaskFragment$ConfigOverrideHint parameter. The 2-arg,
+        // DisplayInfo 3-arg and CompatDisplayInsets 3-arg overloads all delegate
+        // to the 4-arg method (Configuration, Configuration, DisplayInfo,
+        // CompatDisplayInsets), so hook every overload but only act once on the
+        // final 4-arg implementation: running again on the wrapper overloads
+        // would overwrite the saved physical bounds with the already-spoofed
+        // parent bounds.
+        XposedBridge.hookAllMethods(taskFragmentClass, "computeConfigResourceOverrides",
             object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    val taskFragment = param.thisObject
+                    val method = param.method as? java.lang.reflect.Method ?: return
+                    if (method.parameterCount != 4) return
+                    val taskFragment = param.thisObject ?: return
                     if (!taskFragment.javaClass.name.endsWith(".Task")) return
-                    
-                    val taskId = XposedHelpers.getIntField(taskFragment, "mTaskId")
-                    if (YAMFManager.smoothFreeformTasks.contains(taskId)) {
-                        val inOutConfig = param.args[0] as Configuration
-                        val parentConfig = param.args[1] as Configuration
-                        
+                    val taskId = runCatching {
+                        XposedHelpers.getIntField(taskFragment, "mTaskId")
+                    }.getOrDefault(-1)
+                    if (!YAMFManager.smoothFreeformTasks.contains(taskId)) return
+                    val inOutConfig = param.args.getOrNull(0) as? Configuration ?: return
+                    val parentConfig = param.args.getOrNull(1) as? Configuration ?: return
+
+                    runCatching {
                         val inOutWindowConfig = XposedHelpers.getObjectField(inOutConfig, "windowConfiguration")
                         val parentWindowConfig = XposedHelpers.getObjectField(parentConfig, "windowConfiguration")
-                        
-                        // Save physical bounds
-                        val physicalBounds = Rect(XposedHelpers.callMethod(inOutWindowConfig, "getBounds") as Rect)
+
+                        // Only spoof a real freeform task configuration; a later
+                        // pass must not save the already-spoofed parent bounds as
+                        // physical bounds (that would make the scale 1:1).
+                        val inOutMode = XposedHelpers.callMethod(
+                            inOutWindowConfig, "getWindowingMode"
+                        ) as Int
+                        if (inOutMode != WINDOWING_MODE_FREEFORM) return@runCatching
+
+                        // Save physical bounds.
+                        val physicalBounds = Rect(
+                            XposedHelpers.callMethod(inOutWindowConfig, "getBounds") as Rect
+                        )
+                        if (physicalBounds.isEmpty) return@runCatching
+                        val parentBounds = XposedHelpers.callMethod(
+                            parentWindowConfig, "getBounds"
+                        ) as Rect
+                        if (parentBounds.isEmpty || physicalBounds == parentBounds) {
+                            return@runCatching
+                        }
                         YAMFManager.smoothFreeformBounds[taskId] = physicalBounds
-                        
-                        // Spoof configuration
-                        val parentBounds = XposedHelpers.callMethod(parentWindowConfig, "getBounds") as Rect
+
+                        // Spoof configuration to look fullscreen on the parent display.
                         XposedHelpers.callMethod(inOutWindowConfig, "setBounds", parentBounds)
-                        
-                        val parentAppBounds = XposedHelpers.callMethod(parentWindowConfig, "getAppBounds") as? Rect
+
+                        val parentAppBounds = XposedHelpers.callMethod(
+                            parentWindowConfig, "getAppBounds"
+                        ) as? Rect
                         if (parentAppBounds != null) {
                             XposedHelpers.callMethod(inOutWindowConfig, "setAppBounds", parentAppBounds)
                         }
-                        
+
                         inOutConfig.screenWidthDp = parentConfig.screenWidthDp
                         inOutConfig.screenHeightDp = parentConfig.screenHeightDp
                         inOutConfig.smallestScreenWidthDp = parentConfig.smallestScreenWidthDp
                         inOutConfig.densityDpi = parentConfig.densityDpi
                         inOutConfig.orientation = parentConfig.orientation
-                        XposedHelpers.callMethod(inOutWindowConfig, "setWindowingMode", WINDOWING_MODE_FULLSCREEN)
+                        XposedHelpers.callMethod(
+                            inOutWindowConfig, "setWindowingMode", WINDOWING_MODE_FULLSCREEN
+                        )
                     }
                 }
             }

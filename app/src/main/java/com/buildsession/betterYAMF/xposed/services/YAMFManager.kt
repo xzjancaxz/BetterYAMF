@@ -135,19 +135,21 @@ object YAMFManager : IYAMFManager.Stub() {
                         val taskInfo = args[0] as android.app.ActivityManager.RunningTaskInfo
                         activeWindows.values.toList().forEach { it.onTaskMovedToFront(taskInfo) }
                         
-                        // If a task is moved to front and it's in FREEFORM, and we are in smooth mode,
-                        // consider adding it to smoothFreeformTasks if it's not already there.
-                        // Or if it's moved to FULLSCREEN, remove it.
+                        // Smooth freeform tracking: a newly launched freeform
+                        // activity becomes the tracked task; when a tracked task
+                        // leaves freeform for fullscreen, close its overlay
+                        // without removing the task.
                         if (config.windowMode == 1) {
                             // RunningTaskInfo has no public "windowingMode" field on
                             // every build; reading it blindly throws NoSuchFieldError
-                            // inside system_server and takes the phone down.
+                            // inside system_server and takes the phone down. Treat an
+                            // unknown mode as "no change" instead of fullscreen.
                             val windowingMode = runCatching {
                                 XposedHelpers.getIntField(taskInfo, "windowingMode")
                             }.getOrElse {
                                 runCatching {
                                     XposedHelpers.callMethod(taskInfo, "getWindowingMode") as Int
-                                }.getOrDefault(1)
+                                }.getOrDefault(-1)
                             }
                             if (windowingMode == WINDOWING_MODE_FREEFORM) {
                                 val topActivity = taskInfo.topActivity
@@ -158,8 +160,14 @@ object YAMFManager : IYAMFManager.Stub() {
                                     switchToSmoothFreeform(taskInfo.taskId)
                                 }
                             } else if (windowingMode == WINDOWING_MODE_FULLSCREEN) {
-                                smoothFreeformTasks.remove(taskInfo.taskId)
-                                smoothFreeformBounds.remove(taskInfo.taskId)
+                                if (smoothFreeformTasks.remove(taskInfo.taskId)) {
+                                    smoothFreeformBounds.remove(taskInfo.taskId)
+                                    activeWindows.values.toList().forEach { window ->
+                                        if (window.currentTaskId == taskInfo.taskId) {
+                                            window.onSmoothTaskLeftFreeform()
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -365,10 +373,6 @@ object YAMFManager : IYAMFManager.Stub() {
             startCmd
         }
 
-        if (isSmooth && taskId != -1) {
-            smoothFreeformTasks.add(taskId)
-        }
-
         AppWindow(
             CommonContextWrapper.createAppCompatContext(systemUiContext.createContext()),
             config.flags,
@@ -379,28 +383,26 @@ object YAMFManager : IYAMFManager.Stub() {
             addWindow(window.windowId, window)
             
             if (isSmooth) {
-                if (taskId != -1) {
-                    switchToSmoothFreeform(taskId)
-                    window.currentTaskId = taskId
-                } else if (startCmd?.componentName != null) {
-                    pendingSmoothFreeformApps.add(startCmd.componentName)
+                fun startFreshSmooth() {
+                    val component = startCmd?.componentName ?: return
+                    pendingSmoothFreeformApps.add(component)
                     // Start new activity in freeform
                     val options = android.app.ActivityOptions.makeBasic()
                     XposedHelpers.callMethod(options, "setLaunchWindowingMode", WINDOWING_MODE_FREEFORM)
-                    
+
                     val intent = Intent().apply {
-                        component = startCmd.componentName
+                        component = component
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
                         addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
                     }
-                    
+
                     val userHandle = XposedHelpers.callStaticMethod(
                         android.os.UserHandle::class.java,
                         "of",
-                        startCmd.userId ?: 0
+                        startCmd?.userId ?: 0
                     )
-                    
+
                     XposedHelpers.callMethod(
                         Instances.systemContext,
                         "startActivityAsUser",
@@ -409,6 +411,21 @@ object YAMFManager : IYAMFManager.Stub() {
                         userHandle
                     )
                 }
+                // Launch Method in smooth mode: Start Activity always opens a
+                // fresh freeform activity; Move Task / Hybrid move the existing
+                // task when known (Hybrid falls back to a fresh activity).
+                val startFresh = config.windowfy == 1 || taskId <= 0
+                if (!startFresh && startCmd?.componentName != null) {
+                    if (switchToSmoothFreeform(taskId)) {
+                        window.currentTaskId = taskId
+                    } else if (config.windowfy == 2) {
+                        startFreshSmooth()
+                    }
+                } else if (startFresh && startCmd?.componentName != null) {
+                    startFreshSmooth()
+                } else if (taskId > 0) {
+                    if (switchToSmoothFreeform(taskId)) window.currentTaskId = taskId
+                }
             } else {
                 resolvedCmd?.startAuto(displayId)
             }
@@ -416,6 +433,7 @@ object YAMFManager : IYAMFManager.Stub() {
     }
 
     fun updateSmoothBounds(taskId: Int, bounds: android.graphics.Rect) {
+        if (taskId <= 0 || bounds.width() <= 0 || bounds.height() <= 0) return
         smoothFreeformBounds[taskId] = bounds
         
         val classLoader = Instances.systemContext.classLoader
@@ -434,9 +452,8 @@ object YAMFManager : IYAMFManager.Stub() {
         XposedHelpers.callMethod(windowOrganizerController, "applyTransaction", wct)
     }
 
-    fun switchToSmoothFreeform(taskId: Int) {
-        smoothFreeformTasks.add(taskId)
-        
+    fun switchToSmoothFreeform(taskId: Int): Boolean {
+        if (taskId <= 0) return false
         // Resume the task before moving it to freeform. When the task is paused
         // in the recents carousel, the WCT alone cannot make it render: the
         // activity has nothing to draw. moveTaskToFront forces the system to
@@ -445,31 +462,69 @@ object YAMFManager : IYAMFManager.Stub() {
         runCatching {
             Instances.activityManager.moveTaskToFront(taskId, 0)
         }
-        
-        val classLoader = Instances.systemContext.classLoader
-        val wctClass = classLoader.loadClass("android.window.WindowContainerTransaction")
-        val wct = XposedHelpers.newInstance(wctClass)
-        
-        val runningTasks = XposedHelpers.callMethod(Instances.activityTaskManager, "getTasks", Int.MAX_VALUE, false, false, -1) as List<*>
-        val taskInfo = runningTasks.find { 
-            XposedHelpers.getIntField(it, "taskId") == taskId 
-        } ?: return
-        
-        val token = XposedHelpers.getObjectField(taskInfo, "token")
-        XposedHelpers.callMethod(wct, "setWindowingMode", token, WINDOWING_MODE_FREEFORM)
-        
-        // Set initial bounds
-        val dm = Instances.systemContext.resources.displayMetrics
-        val width = config.defaultWindowWidth.dpToPx().toInt()
-        val height = config.defaultWindowHeight.dpToPx().toInt()
-        val left = (dm.widthPixels - width) / 2
-        val top = (dm.heightPixels - height) / 2
-        val bounds = android.graphics.Rect(left, top, left + width, top + height)
-        XposedHelpers.callMethod(wct, "setBounds", token, bounds)
-        
-        val windowOrganizerController = XposedHelpers.callMethod(Instances.activityTaskManager, "getWindowOrganizerController")
-        XposedHelpers.callMethod(windowOrganizerController, "applyTransaction", wct)
-        // log(TAG, "Switched task $taskId to smooth freeform")
+        val runningTasks = runCatching {
+            XposedHelpers.callMethod(
+                Instances.activityTaskManager, "getTasks", Int.MAX_VALUE, false, false, -1
+            ) as List<*>
+        }.getOrNull() ?: return false
+        val taskInfo = runningTasks.find {
+            runCatching { XposedHelpers.getIntField(it, "taskId") == taskId }.getOrDefault(false)
+        } ?: return false
+        smoothFreeformTasks.add(taskId)
+        return runCatching {
+            val classLoader = Instances.systemContext.classLoader
+            val wctClass = classLoader.loadClass("android.window.WindowContainerTransaction")
+            val wct = XposedHelpers.newInstance(wctClass)
+            val token = XposedHelpers.getObjectField(taskInfo, "token")
+            XposedHelpers.callMethod(wct, "setWindowingMode", token, WINDOWING_MODE_FREEFORM)
+            // Set initial bounds centered on the main display; AppWindow then
+            // aligns them with the overlay content rect via updateSmoothBounds.
+            val dm = Instances.systemContext.resources.displayMetrics
+            val width = config.defaultWindowWidth.dpToPx().toInt()
+            val height = config.defaultWindowHeight.dpToPx().toInt()
+            val left = (dm.widthPixels - width) / 2
+            val top = (dm.heightPixels - height) / 2
+            val bounds = android.graphics.Rect(left, top, left + width, top + height)
+            XposedHelpers.callMethod(wct, "setBounds", token, bounds)
+            val controller = XposedHelpers.callMethod(
+                Instances.activityTaskManager, "getWindowOrganizerController"
+            )
+            XposedHelpers.callMethod(controller, "applyTransaction", wct)
+            true
+        }.getOrElse {
+            smoothFreeformTasks.remove(taskId)
+            log(TAG, "switchToSmoothFreeform failed", it)
+            false
+        }
+    }
+
+    fun smoothToFullscreen(taskId: Int) {
+        if (taskId <= 0) return
+        smoothFreeformTasks.remove(taskId)
+        smoothFreeformBounds.remove(taskId)
+        runCatching {
+            val runningTasks = XposedHelpers.callMethod(
+                Instances.activityTaskManager, "getTasks", Int.MAX_VALUE, false, false, -1
+            ) as List<*>
+            val taskInfo = runningTasks.find {
+                XposedHelpers.getIntField(it, "taskId") == taskId
+            } ?: return
+            val token = XposedHelpers.getObjectField(taskInfo, "token")
+            val classLoader = Instances.systemContext.classLoader
+            val wctClass = classLoader.loadClass("android.window.WindowContainerTransaction")
+            val wct = XposedHelpers.newInstance(wctClass)
+            XposedHelpers.callMethod(wct, "setWindowingMode", token, WINDOWING_MODE_FULLSCREEN)
+            val dm = Instances.systemContext.resources.displayMetrics
+            XposedHelpers.callMethod(
+                wct, "setBounds", token,
+                android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels)
+            )
+            val controller = XposedHelpers.callMethod(
+                Instances.activityTaskManager, "getWindowOrganizerController"
+            )
+            XposedHelpers.callMethod(controller, "applyTransaction", wct)
+            runCatching { Instances.activityManager.moveTaskToFront(taskId, 0) }
+        }.onFailure { log(TAG, "smoothToFullscreen failed", it) }
     }
 
     init {

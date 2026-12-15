@@ -259,6 +259,15 @@ class SettingActivity : AppCompatActivity() {
                 ConfigStore.update { it.hookLauncher.hookTransientTaskbar = checked }
                 pushLauncherConfig()
             }
+            sColoerd.setOnCheckedChangeListener { _, checked ->
+                ConfigStore.update { it.coloredController = checked }
+            }
+            sShowIMEinWindow.setOnCheckedChangeListener { _, checked ->
+                ConfigStore.update { it.showImeInWindow = checked }
+            }
+            sForcePreventRelaunch.setOnCheckedChangeListener { _, checked ->
+                ConfigStore.update { it.forcePreventRelaunch = checked }
+            }
         }
     }
 

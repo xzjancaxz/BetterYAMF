@@ -236,6 +236,7 @@ class AppWindow(
     private var isSuperShown = false
     private var hostedTaskValidationToken = 0
     private var hostedTaskWatchdogStarted = false
+    private var smoothTouchListener: Any? = null
 
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -625,14 +626,19 @@ class AppWindow(
             // The task is being sent to the main display; closing the card must
             // not remove it.
             preserveHostedTaskOnDestroy = true
-            getTopRootTask()?.runCatching {
-                Instances.activityTaskManager.moveRootTaskToDisplay(taskId, 0)
-            }?.onFailure { t ->
-                preserveHostedTaskOnDestroy = false
-                if (t is Error) throw t
-                TipUtil.showToast("${t.message}")
-            }?.onSuccess {
+            if (config.windowMode == 1) {
+                YAMFManager.smoothToFullscreen(currentTaskId)
                 binding.ibClose.callOnClick()
+            } else {
+                getTopRootTask()?.runCatching {
+                    Instances.activityTaskManager.moveRootTaskToDisplay(taskId, 0)
+                }?.onFailure { t ->
+                    preserveHostedTaskOnDestroy = false
+                    if (t is Error) throw t
+                    TipUtil.showToast("${t.message}")
+                }?.onSuccess {
+                    binding.ibClose.callOnClick()
+                }
             }
         }
 
@@ -761,8 +767,17 @@ class AppWindow(
                 Log.w(TAG, "Unable to watch display $displayId rotation", error)
             }
         } else { // Smooth Freeform
-            displayId = 0 // Main display
-            surfaceView.visibility = View.GONE // Hide the surface view, task renders directly
+            displayId = 0 // Main display: the hosted task is a real freeform
+            // window on the main display; this overlay only draws the chrome.
+            // Keep the surface view INVISIBLE (not GONE) so it still measures
+            // at the configured content width/height: the card then has real
+            // content bounds for updateSmoothBounds and the resize handles, but
+            // it never draws or creates a surface.
+            surfaceView.visibility = View.INVISIBLE
+            setupSmoothTouchableRegion()
+            binding.cvParent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (config.windowMode == 1 && !isDestroyed) updateSmoothBounds()
+            }
             binding.cvParent.post(::updateSmoothBounds)
         }
         
@@ -983,10 +998,28 @@ class AppWindow(
                 releaseVirtualDisplayNow()
             }
         } else {
-            // In smooth mode, if the task is still alive, we should move it back to full screen or close it
-            // For now, let's just stop tracking it
-            YAMFManager.smoothFreeformTasks.remove(currentTaskId)
-            YAMFManager.smoothFreeformBounds.remove(currentTaskId)
+            val tid = currentTaskId
+            YAMFManager.smoothFreeformTasks.remove(tid)
+            YAMFManager.smoothFreeformBounds.remove(tid)
+            if (!preserveHostedTaskOnDestroy && tid > 0) {
+                runCatching {
+                    Instances.activityTaskManager.invokeMethod(
+                        "removeTask",
+                        args(tid),
+                        argTypes(Integer.TYPE)
+                    )
+                }.onFailure { Log.w(TAG, "Unable to remove smooth task $tid", it) }
+            }
+        }
+        smoothTouchListener?.let { listener ->
+            runCatching {
+                XposedHelpers.callMethod(
+                    binding.root.viewTreeObserver,
+                    "removeOnComputeInternalInsetsListener",
+                    listener
+                )
+            }
+            smoothTouchListener = null
         }
         
         runMain {
@@ -1048,22 +1081,77 @@ class AppWindow(
     }
 
     private fun updateSmoothBounds() {
-        if (config.windowMode != 1 || currentTaskId == -1) return
-        
+        if (config.windowMode != 1 || currentTaskId == -1 || isDestroyed) return
+        if (isMini || isCollapsed || isUserResizing) return
         val location = IntArray(2)
         binding.cvParent.getLocationOnScreen(location)
-        val rect = android.graphics.Rect(
-            location[0], 
-            location[1], 
-            location[0] + binding.cvParent.width, 
-            location[1] + binding.cvParent.height
-        )
-        
+        val headerHeight = binding.ibSuper.height.takeIf { it > 0 } ?: 28.dpToPx().toInt()
+        // The hosted task fills the content area below the header; the overlay
+        // header (and bottom handle) sit outside it.
+        val left = location[0]
+        val top = location[1] + headerHeight
+        val width = binding.cvParent.width
+        val height = binding.cvParent.height - headerHeight
+        if (width <= 0 || height <= 0) return
+        val rect = android.graphics.Rect(left, top, left + width, top + height)
         runCatching {
             if (YAMFManager.smoothFreeformBounds[currentTaskId] != rect) {
                 YAMFManager.updateSmoothBounds(currentTaskId, rect)
             }
         }
+    }
+
+    /**
+     * Smooth Freeform overlay: only the chrome (header, bottom handle and resize
+     * handles) may consume touches; the transparent content area must let
+     * touches pass through to the freeform task window underneath.
+     */
+    private fun setupSmoothTouchableRegion() {
+        if (config.windowMode != 1) return
+        runCatching {
+            val vto = binding.root.viewTreeObserver
+            val listenerClass = Class.forName(
+                "android.view.ViewTreeObserver\$OnComputeInternalInsetsListener"
+            )
+            val listener = java.lang.reflect.Proxy.newProxyInstance(
+                listenerClass.classLoader, arrayOf(listenerClass)
+            ) { _, method, args ->
+                if (method?.name == "onComputeInternalInsets" && args != null && args.isNotEmpty()) {
+                    runCatching {
+                        val info = args[0]
+                        val region = android.graphics.Region()
+                        if (isCollapsed || isMini ||
+                            binding.clSuperLayout.visibility == View.VISIBLE
+                        ) {
+                            val w = binding.root.width
+                            val h = binding.root.height
+                            if (w > 0 && h > 0) region.union(0, 0, w, h)
+                        } else {
+                            addTouchableRect(region, binding.ibSuper)
+                            addTouchableRect(region, binding.rlBarControllerBottom)
+                            addTouchableRect(region, binding.ibLeftResize)
+                            addTouchableRect(region, binding.ibRightResize)
+                        }
+                        XposedHelpers.callMethod(info, "setTouchableInsets", 3)
+                        (XposedHelpers.getObjectField(
+                            info, "touchableRegion"
+                        ) as? android.graphics.Region)?.set(region)
+                    }
+                }
+                null
+            }
+            XposedHelpers.callMethod(vto, "addOnComputeInternalInsetsListener", listener)
+            smoothTouchListener = listener
+        }.onFailure { Log.w(TAG, "Unable to install smooth touchable region", it) }
+    }
+
+    private fun addTouchableRect(region: android.graphics.Region, view: View) {
+        if (view.visibility != View.VISIBLE) return
+        val loc = IntArray(2)
+        view.getLocationInWindow(loc)
+        val w = view.width
+        val h = view.height
+        if (w > 0 && h > 0) region.union(loc[0], loc[1], loc[0] + w, loc[1] + h)
     }
 
     private fun updateTask(taskInfo: ActivityManager.RunningTaskInfo) {
@@ -1119,6 +1207,21 @@ class AppWindow(
     }
 
     fun onTaskMovedToFront(taskInfo: ActivityManager.RunningTaskInfo) {
+        if (config.windowMode == 1) {
+            // Smooth windows all have displayId 0; only track the task that
+            // belongs to this overlay (bind a freshly launched one by component).
+            if (currentTaskId == -1) {
+                val top = taskInfo.topActivity
+                if (top != null && top == startCmd?.componentName) {
+                    currentTaskId = taskInfo.taskId
+                }
+            }
+            if (taskInfo.taskId != currentTaskId) return
+            hostedTaskValidationToken++
+            updateTask(taskInfo)
+            binding.cvParent.post { updateSmoothBounds() }
+            return
+        }
         val taskDisplayId = runCatching { taskInfo.getObject("displayId") as Int }.getOrDefault(-1)
         if (taskDisplayId == displayId) {
             if (isHomeTask(taskInfo)) {
@@ -1132,6 +1235,11 @@ class AppWindow(
     }
 
     fun onTaskDescriptionChanged(taskInfo: ActivityManager.RunningTaskInfo) {
+        if (config.windowMode == 1) {
+            if (taskInfo.taskId != currentTaskId || !taskInfo.isVisible) return
+            updateTask(taskInfo)
+            return
+        }
         val taskDisplayId = runCatching { taskInfo.getObject("displayId") as Int }.getOrDefault(-1)
         if (taskDisplayId == displayId) {
             if(!taskInfo.isVisible){
@@ -1145,6 +1253,13 @@ class AppWindow(
             
             updateTask(taskInfo)
         }
+    }
+
+    /** Called by the task stack listener when the hosted smooth task leaves freeform. */
+    fun onSmoothTaskLeftFreeform() {
+        if (isDestroyed || config.windowMode != 1) return
+        preserveHostedTaskOnDestroy = true
+        onDestroy()
     }
 
     /**
@@ -1605,6 +1720,7 @@ class AppWindow(
                         runCatching {
                             Instances.windowManager.updateViewLayout(binding.root, params)
                         }
+                        if (config.windowMode == 1) updateSmoothBounds()
                     }
                     start()
                 }
@@ -1614,6 +1730,7 @@ class AppWindow(
                 runCatching {
                     Instances.windowManager.updateViewLayout(binding.root, params)
                 }
+                if (config.windowMode == 1) updateSmoothBounds()
             }
         }
     }
@@ -2175,7 +2292,7 @@ class AppWindow(
         binding.clSuperLayout.animate().cancel()
         binding.clSuperLayout.visibility = View.GONE
         binding.rootClickMask.visibility = View.GONE
-        surfaceView.visibility = View.VISIBLE
+        surfaceView.visibility = if (config.windowMode == 1) View.INVISIBLE else View.VISIBLE
         surfaceView.isEnabled = true
         surfaceView.isClickable = true
         surfaceView.setOnTouchListener(surfaceOnTouchListener)
