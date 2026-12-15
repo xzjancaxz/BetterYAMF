@@ -586,15 +586,17 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val originalView = runCatching {
                         XposedHelpers.callMethod(container, "getIconView") as? View
                     }.getOrNull()
+                    // Do not set a package or data URI on this intent. A
+                    // PendingIntent broadcast restricted with setPackage("android")
+                    // is never delivered to the module receiver (verified from a
+                    // normal app: the same broadcast without it arrives and opens
+                    // the window). The action alone reaches the system receiver;
+                    // the request code keeps one PendingIntent per task.
                     val intent = Intent(YAMFManager.ACTION_OPEN_IN_YAMF).apply {
-                        setPackage("android")
                         putExtra(YAMFManager.EXTRA_COMPONENT_NAME, component)
                         putExtra(YAMFManager.EXTRA_TASK_ID, taskId)
                         putExtra(YAMFManager.EXTRA_USER_ID, userId)
                         putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_RECENT)
-                        // PendingIntent equality ignores extras; unique data per
-                        // task prevents reusing another task's intent.
-                        data = android.net.Uri.parse("yamf://recent/${userId}/${taskId}")
                     }
                     val action = RemoteAction(
                         Icon.createWithBitmap(moduleIcon),
