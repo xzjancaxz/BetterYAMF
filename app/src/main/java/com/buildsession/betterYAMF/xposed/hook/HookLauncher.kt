@@ -23,6 +23,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.TextView
 import androidx.core.graphics.drawable.toBitmap
 import com.github.kyuubiran.ezxhelper.init.EzXHelperInit
 import com.github.kyuubiran.ezxhelper.init.InitFields.moduleRes
@@ -82,7 +83,19 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
     private var isRegistered = false
     private var configReceiverReady = false
-    private var hooksInstalled = false
+    private var forceNormalReceiverReady = false
+    private var hookRecentsEnabled = false
+    private var hookPopupEnabled = false
+    private var hookTaskbarEnabled = false
+    private var hookTransientTaskbarEnabled = false
+    private var taskbarHookInstalled = false
+    private var transientHookInstalled = false
+    private var currentLpparam: XC_LoadPackage.LoadPackageParam? = null
+    private var recentHookErrorLogged = false
+    private var popupHookErrorLogged = false
+    private var popupFactory: Any? = null
+    private val popupShortcutInstances: MutableSet<Any> =
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
 
     private val mDropZoneRect = Rect()
     private val mMainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
@@ -188,6 +201,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         lpparam.packageName.contains("launcher")
         
         if (!isLauncher) return
+        currentLpparam = lpparam
         // log(TAG, "Handling package: ${lpparam.packageName} (Process: ${lpparam.processName})")
 
         // 尝试加载 TouchInteractionService，Pixel Launcher 可能会继承或直接使用该类
@@ -203,38 +217,11 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
                     // This launcher has no com.android.launcher3.Launcher to hook,
                     // so the settings receiver is installed on first input.
-                    if (!configReceiverReady) {
+                    if (!configReceiverReady || !forceNormalReceiverReady) {
                         val app = AndroidAppHelper.currentApplication()
                         if (app != null) {
-                            // Each step is independent: a failing receiver must not
-                            // skip the config request, and a null application at
-                            // the first input event must not mark this as done.
-                            runCatching {
-                                app.registerReceiver(ACTION_RECEIVE_LAUNCHER_CONFIG) { _, i ->
-                                    dropCorner = i.getIntExtra(EXTRA_DROP_CORNER, 0)
-                                    gestureUpPercent = i.getIntExtra(EXTRA_GESTURE_UP, 20)
-                                    gestureSidePercent = i.getIntExtra(EXTRA_GESTURE_SIDE, 35)
-                                    gestureWindowWidth = i.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
-                                    gestureWindowHeight = i.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
-                                    configReceived = true
-                                }
-                                configReceiverReady = true
-                            }.onFailure { log(TAG, "config receiver failed", it) }
-
-                            // Force-normal receiver: lets the broadcast path take
-                            // the launcher out of Overview before a task is moved.
-                            runCatching {
-                                app.registerReceiver(ACTION_FORCE_LAUNCHER_NORMAL) { _, _ ->
-                                    forceLauncherNormal(app)
-                                }
-                            }.onFailure { log(TAG, "force-normal receiver failed", it) }
-
-                            runCatching {
-                                app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
-                                    `package` = "android"
-                                    putExtra("sender", app.packageName)
-                                })
-                            }.onFailure { log(TAG, "config request failed", it) }
+                            ensureConfigReceiver(app)
+                            ensureForceNormalReceiver(app)
                         }
                     }
 
@@ -430,48 +417,85 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 }
             })
         }.onFailure { log(TAG, "Unable to hook Launcher configuration changes", it) }
-        findMethod("com.android.launcher3.Launcher") {
-            name == "onCreate"
-        }.hookAfter {
-            if (!isRegistered) {
-                val activity = it.thisObject as Activity
-                val application = activity.application
-                application.registerReceiver(ACTION_RECEIVE_LAUNCHER_CONFIG) { _, intent ->
-                    gestureWindowWidth = intent.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
-                    gestureWindowHeight = intent.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
-                    val hookRecent = intent.getBooleanExtra(EXTRA_HOOK_RECENT, false)
-                    val hookTaskbar = intent.getBooleanExtra(EXTRA_HOOK_TASKBAR, false)
-                    val hookPopup = intent.getBooleanExtra(EXTRA_HOOK_POPUP, false)
-                    val hookTransientTaskbar =
-                        intent.getBooleanExtra(EXTRA_HOOK_TRANSIENT_TASKBAR, false)
-                    /* log(
-                        TAG,
-                        "receive config hookRecent=$hookRecent hookTaskbar=$hookTaskbar hookPopup=$hookPopup hookTranslucentTaskbar=$hookTransientTaskbar"
-                    ) */
-                    // The values are refreshed on every message, but the hooks
-                    // themselves are installed only once. Unregistering here used
-                    // to freeze the settings at whatever was stored at boot, so
-                    // changing the freeform corner never reached the gesture.
-                    dropCorner = intent.getIntExtra(EXTRA_DROP_CORNER, 0)
+        // Install the recents and popup shortcut hooks at package load. They
+        // must not depend on Launcher.onCreate: with a third-party home launcher
+        // only RecentsActivity / TouchInteractionService run in the
+        // com.motorola.launcher3 process, and that lifecycle never fires there.
+        // The hooks are installed once and each checks its live config flag, so
+        // enabling a switch in Settings takes effect through the config
+        // broadcast without restarting the launcher.
+        runCatching { hookRecent(lpparam) }.onFailure { log(TAG, "hook recent failed", it) }
+        runCatching { hookPopup(lpparam) }.onFailure { log(TAG, "hook popup failed", it) }
 
-                    if (!hooksInstalled) {
-                        hooksInstalled = true
-                        if (hookRecent) runCatching { hookRecent(lpparam) }.onFailure { e ->
-                            log(TAG, "hook recent failed", e) }
-                        if (hookTaskbar) runCatching { hookTaskbar(lpparam) }.onFailure { e ->
-                            log(TAG, "hook taskbar failed", e) }
-                        if (hookPopup) runCatching { hookPopup(lpparam) }.onFailure { e ->
-                            log(TAG, "hook popup failed", e) }
-                        if (hookTransientTaskbar) runCatching { hookTransientTaskbar(lpparam) }.onFailure { e ->
-                            log(TAG, "hook transient failed", e) }
-                    }
+        runCatching {
+            findMethod("com.android.launcher3.Launcher") {
+                name == "onCreate"
+            }.hookAfter {
+                if (!isRegistered) {
+                    val activity = it.thisObject as Activity
+                    val app = activity.application
+                    runCatching {
+                        ensureConfigReceiver(app)
+                        ensureForceNormalReceiver(app)
+                    }.onFailure { error -> log(TAG, "launcher config receiver failed", error) }
+                    isRegistered = true
                 }
-                application.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
-                    `package` = "android"
-                    putExtra("sender", application.packageName)
-                })
+            }
+        }.onFailure { log(TAG, "Unable to hook Launcher.onCreate", it) }
+    }
 
-                isRegistered = true
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
+    private fun ensureConfigReceiver(app: android.app.Application) {
+        if (configReceiverReady) return
+        runCatching {
+            app.registerReceiver(ACTION_RECEIVE_LAUNCHER_CONFIG) { _, intent ->
+                if (intent != null) applyLauncherConfig(intent)
+            }
+            configReceiverReady = true
+        }.onFailure { log(TAG, "config receiver failed", it) }
+        if (!configReceiverReady) return
+        runCatching {
+            app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
+                `package` = "android"
+                putExtra("sender", app.packageName)
+            })
+        }.onFailure { log(TAG, "config request failed", it) }
+    }
+
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
+    private fun ensureForceNormalReceiver(app: android.app.Application) {
+        if (forceNormalReceiverReady) return
+        runCatching {
+            app.registerReceiver(ACTION_FORCE_LAUNCHER_NORMAL) { _, _ ->
+                forceLauncherNormal(app)
+            }
+            forceNormalReceiverReady = true
+        }.onFailure { log(TAG, "force-normal receiver failed", it) }
+    }
+
+    private fun applyLauncherConfig(intent: Intent) {
+        gestureWindowWidth = intent.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
+        gestureWindowHeight = intent.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
+        dropCorner = intent.getIntExtra(EXTRA_DROP_CORNER, 0)
+        gestureUpPercent = intent.getIntExtra(EXTRA_GESTURE_UP, 20)
+        gestureSidePercent = intent.getIntExtra(EXTRA_GESTURE_SIDE, 35)
+        hookRecentsEnabled = intent.getBooleanExtra(EXTRA_HOOK_RECENT, false)
+        hookPopupEnabled = intent.getBooleanExtra(EXTRA_HOOK_POPUP, false)
+        hookTaskbarEnabled = intent.getBooleanExtra(EXTRA_HOOK_TASKBAR, false)
+        hookTransientTaskbarEnabled =
+            intent.getBooleanExtra(EXTRA_HOOK_TRANSIENT_TASKBAR, false)
+        configReceived = true
+        val lpparam = currentLpparam
+        if (lpparam != null) {
+            if (hookTaskbarEnabled && !taskbarHookInstalled) {
+                taskbarHookInstalled = true
+                runCatching { hookTaskbar(lpparam) }
+                    .onFailure { error -> log(TAG, "hook taskbar failed", error) }
+            }
+            if (hookTransientTaskbarEnabled && !transientHookInstalled) {
+                transientHookInstalled = true
+                runCatching { hookTransientTaskbar(lpparam) }
+                    .onFailure { error -> log(TAG, "hook transient failed", error) }
             }
         }
     }
@@ -509,98 +533,92 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     private fun hookRecent(lpparam: XC_LoadPackage.LoadPackageParam) {
-        // log(TAG, "hooking recent ${lpparam.packageName}")
-        XposedBridge.hookAllMethods(
-            XposedHelpers.findClass(
-                "com.android.quickstep.TaskOverlayFactory",
-                lpparam.classLoader
-            ), "getEnabledShortcuts", object : XC_MethodHook() {
-                @SuppressLint("UseCompatLoadingForDrawables")
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    val taskView = param.args.getOrNull(0) as? View ?: return
+        val classLoader = lpparam.classLoader
+        val factoryClass = XposedHelpers.findClass(
+            "com.android.quickstep.TaskOverlayFactory", classLoader
+        )
+        val remoteActionShortcutClass = XposedHelpers.findClass(
+            "com.android.launcher3.popup.RemoteActionShortcut", classLoader
+        )
+        val shortcutConstructor = remoteActionShortcutClass.constructors.firstOrNull {
+            it.parameterCount == 4
+        } ?: return
+        shortcutConstructor.isAccessible = true
+        val moduleIcon = runCatching {
+            moduleRes.getDrawable(R.drawable.ic_picture_in_picture_alt_24, null).toBitmap()
+        }.getOrNull() ?: return
+        val label = moduleRes.getString(R.string.open_with_yamf)
+
+        XposedBridge.hookAllMethods(factoryClass, "getEnabledShortcuts", object : XC_MethodHook() {
+            @Suppress("UNCHECKED_CAST")
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (!hookRecentsEnabled) return
+                runCatching {
                     val shortcuts = param.result as? MutableList<Any> ?: return
-                    val firstShortcut = shortcuts.firstOrNull() ?: return
+                    // Empty list means the recents menu is not being shown
+                    // (e.g. while scrolling); do not create one just for us.
+                    if (shortcuts.isEmpty()) return
+                    val taskView = param.args.getOrNull(0) as? View ?: return
+                    val container = param.args.getOrNull(2) ?: return
+                    val task = runCatching { XposedHelpers.callMethod(taskView, "getTask") }
+                        .getOrNull()
+                        ?: runCatching { XposedHelpers.callMethod(container, "getTask") }
+                            .getOrNull()
+                        ?: return
+                    val key = runCatching { XposedHelpers.getObjectField(task, "key") }
+                        .getOrNull() ?: return
+                    val taskId = runCatching { XposedHelpers.getIntField(key, "id") }
+                        .getOrDefault(0)
+                    val userId = runCatching { XposedHelpers.getIntField(key, "userId") }
+                        .getOrDefault(0)
+                    if (taskId <= 0) return
                     val itemInfo = runCatching {
-                        XposedHelpers.getObjectField(firstShortcut, "mItemInfo")
+                        XposedHelpers.callMethod(container, "getItemInfo")
+                    }.getOrNull() ?: runCatching {
+                        XposedHelpers.getObjectField(shortcuts.first(), "mItemInfo")
                     }.getOrNull() ?: return
-
-                    var task: Any? = null
-
-                    runCatching {
-                        task = XposedHelpers.callMethod(taskView, "getTask")
-                    }.onFailure {
-                        val taskContainers = runCatching {
-                            XposedHelpers.getObjectField(taskView, "taskContainers") as? List<*>
-                        }.getOrNull()
-                        val firstContainer = taskContainers?.firstOrNull()
-                        if (firstContainer != null) {
-                            task = runCatching {
-                                XposedHelpers.getObjectField(firstContainer, "task")
-                            }.getOrNull()
-                        }
-                    }
-                    val resolvedTask = task ?: return
-
+                    val component = runCatching {
+                        XposedHelpers.callMethod(itemInfo, "getTargetComponent") as? ComponentName
+                    }.getOrNull() ?: runCatching {
+                        XposedHelpers.getObjectField(task, "topActivity") as? ComponentName
+                    }.getOrNull() ?: return
                     val activity = taskView.context
-                    val key = XposedHelpers.getObjectField(resolvedTask, "key")
-                    val taskId = XposedHelpers.getIntField(key, "id")
-
-                    val userId = XposedHelpers.getIntField(key, "userId")
-
-                    val classRemoteActionShortcut = XposedHelpers.findClass(
-                        "com.android.launcher3.popup.RemoteActionShortcut",
-                        lpparam.classLoader
-                    )
-
+                    val originalView = runCatching {
+                        XposedHelpers.callMethod(container, "getIconView") as? View
+                    }.getOrNull()
                     val intent = Intent(YAMFManager.ACTION_OPEN_IN_YAMF).apply {
                         setPackage("android")
+                        putExtra(YAMFManager.EXTRA_COMPONENT_NAME, component)
+                        putExtra(YAMFManager.EXTRA_TASK_ID, taskId)
+                        putExtra(YAMFManager.EXTRA_USER_ID, userId)
+                        putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_RECENT)
+                        // PendingIntent equality ignores extras; unique data per
+                        // task prevents reusing another task's intent.
+                        data = android.net.Uri.parse("yamf://recent/${userId}/${taskId}")
                     }
-
-                    runCatching {
-                        val itemInfoTmp =
-                            itemInfo.javaClass.newInstance(args(itemInfo), argTypes(itemInfo.javaClass))
-                        val topComponent = XposedHelpers.callMethod(itemInfoTmp, "getTargetComponent") as ComponentName
-                        intent.putExtra(YAMFManager.EXTRA_COMPONENT_NAME, topComponent)
-                    }.onFailure {
-                        val topComponent = extractComponentInfo(itemInfo.toString()).toString()
-                        intent.putExtra(YAMFManager.EXTRA_COMPONENT_NAME, topComponent)
-                    }
-                    intent.putExtra(YAMFManager.EXTRA_TASK_ID, taskId)
-                    intent.putExtra(YAMFManager.EXTRA_USER_ID, userId)
-                    intent.putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_RECENT)
-
                     val action = RemoteAction(
-                        Icon.createWithBitmap(
-                            moduleRes.getDrawable(R.drawable.ic_picture_in_picture_alt_24, null)
-                                .toBitmap()
-                        ),
-                        moduleRes.getString(R.string.open_with_yamf), // + if (BuildConfig.DEBUG) " ($taskId)" else "",
+                        Icon.createWithBitmap(moduleIcon),
+                        label,
                         "",
                         PendingIntent.getBroadcast(
                             AndroidAppHelper.currentApplication(),
-                            1345,
+                            taskId,
                             intent,
-                            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                         )
                     )
-                    val c = classRemoteActionShortcut.constructors[0]
-                    val shortcut = when (c.parameterCount) {
-                        4 -> c.newInstance(action, activity, itemInfo, null)
-                        3 -> c.newInstance(action, activity, itemInfo)
-                        else -> {
-                            log(
-                                TAG,
-                                "unknown RemoteActionShortcut constructor: ${c.toGenericString()}"
-                            )
-                            null
-                        }
-                    }
-
-                    if (shortcut != null) {
-                        shortcuts.add(shortcut)
+                    val shortcut = shortcutConstructor.newInstance(
+                        action, activity, itemInfo, originalView
+                    )
+                    shortcuts.add(shortcut)
+                }.onFailure { error ->
+                    if (!recentHookErrorLogged) {
+                        recentHookErrorLogged = true
+                        log(TAG, "recent menu shortcut failed", error)
                     }
                 }
-            })
+            }
+        })
     }
 
     private fun hookTaskbar(lpparam: XC_LoadPackage.LoadPackageParam) {
@@ -636,12 +654,155 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
     }
 
-    private var proxyClass: Any? = null
-
     private fun hookPopup(lpparam: XC_LoadPackage.LoadPackageParam) {
-        // Adding a "freeform" entry to the launcher popup needs a subclass of
-        // its SystemShortcut, and this launcher ships R8 optimised. Left out on
-        // purpose: the app list already opens any app in a window.
+        val classLoader = lpparam.classLoader
+        val systemShortcut = XposedHelpers.findClass(
+            "com.android.launcher3.popup.SystemShortcut", classLoader
+        )
+        val installClass = XposedHelpers.findClass(
+            "com.android.launcher3.popup.SystemShortcut\$Install", classLoader
+        )
+        val factoryClass = XposedHelpers.findClass(
+            "com.android.launcher3.popup.SystemShortcut\$Factory", classLoader
+        )
+        val installConstructor = installClass.constructors.firstOrNull {
+            it.parameterCount == 3
+        } ?: return
+        installConstructor.isAccessible = true
+
+        fun hookShortcutMethods(clazz: Class<*>) {
+            clazz.declaredMethods.forEach { method ->
+                if (java.lang.reflect.Modifier.isStatic(method.modifiers)) return@forEach
+                if (method.name != "onClick" &&
+                    method.name != "setIconAndContentDescriptionFor" &&
+                    method.name != "setIconAndLabelFor"
+                ) return@forEach
+                XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val shortcut = param.thisObject ?: return
+                        if (!popupShortcutInstances.contains(shortcut)) return
+                        if (!hookPopupEnabled) return
+                        runCatching {
+                            when (param.method.name) {
+                                "onClick" -> {
+                                    val itemInfo = XposedHelpers.getObjectField(
+                                        shortcut, "mItemInfo"
+                                    )
+                                    val component = XposedHelpers.callMethod(
+                                        itemInfo, "getTargetComponent"
+                                    ) as? ComponentName ?: return@runCatching
+                                    val user = runCatching {
+                                        XposedHelpers.getObjectField(
+                                            itemInfo, "user"
+                                        ) as? UserHandle
+                                    }.getOrNull()
+                                    val userId = user?.let {
+                                        runCatching {
+                                            XposedHelpers.callMethod(it, "getIdentifier") as Int
+                                        }.getOrDefault(0)
+                                    } ?: 0
+                                    val intent = Intent(YAMFManager.ACTION_OPEN_APP).apply {
+                                        setPackage("android")
+                                        putExtra(YAMFManager.EXTRA_COMPONENT_NAME, component)
+                                        putExtra(YAMFManager.EXTRA_USER_ID, userId)
+                                        putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_POPUP)
+                                    }
+                                    AndroidAppHelper.currentApplication().sendBroadcast(intent)
+                                    val target = XposedHelpers.getObjectField(
+                                        shortcut, "mTarget"
+                                    )
+                                    XposedHelpers.callStaticMethod(
+                                        systemShortcut, "dismissTaskMenuView", target
+                                    )
+                                    param.result = null
+                                }
+                                "setIconAndContentDescriptionFor" -> {
+                                    val view = param.args.getOrNull(0) as? ImageView
+                                        ?: return@runCatching
+                                    view.setImageDrawable(
+                                        moduleRes.getDrawable(
+                                            R.drawable.ic_picture_in_picture_alt_24, null
+                                        )
+                                    )
+                                    view.contentDescription = moduleRes.getString(
+                                        R.string.open_with_yamf
+                                    )
+                                    param.result = null
+                                }
+                                "setIconAndLabelFor" -> {
+                                    val iconView = param.args.getOrNull(0) as? View
+                                        ?: return@runCatching
+                                    val labelView = param.args.getOrNull(1) as? TextView
+                                        ?: return@runCatching
+                                    iconView.background = moduleRes.getDrawable(
+                                        R.drawable.ic_picture_in_picture_alt_24, null
+                                    )
+                                    iconView.isEnabled = true
+                                    labelView.text = moduleRes.getString(
+                                        R.string.open_with_yamf
+                                    )
+                                    labelView.isEnabled = true
+                                    param.result = null
+                                }
+                            }
+                        }.onFailure { error ->
+                            if (!popupHookErrorLogged) {
+                                popupHookErrorLogged = true
+                                log(TAG, "popup hook failed", error)
+                            }
+                        }
+                    }
+                })
+            }
+        }
+        hookShortcutMethods(systemShortcut)
+        hookShortcutMethods(installClass)
+
+        val factory = Proxy.newProxyInstance(
+            classLoader, arrayOf(factoryClass)
+        ) { proxy, method, args ->
+            when (method.name) {
+                "getShortcut" -> {
+                    if (!hookPopupEnabled || args == null || args.size < 3) {
+                        null
+                    } else {
+                        runCatching {
+                            val shortcut = installConstructor.newInstance(
+                                args[0], args[1], args[2]
+                            )
+                            popupShortcutInstances.add(shortcut)
+                            shortcut
+                        }.getOrNull()
+                    }
+                }
+                "toString" -> "BetterYAMFShortcutFactory"
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.getOrNull(0)
+                else -> null
+            }
+        }
+        popupFactory = factory
+
+        val launcherClass = runCatching {
+            XposedHelpers.findClass("com.android.launcher3.Launcher", classLoader)
+        }.getOrNull() ?: return
+        XposedBridge.hookAllMethods(
+            launcherClass, "getSupportedShortcuts", object : XC_MethodHook() {
+                @Suppress("UNCHECKED_CAST")
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (!hookPopupEnabled) return
+                    val factory = popupFactory ?: return
+                    val stream = param.result as? java.util.stream.Stream<*> ?: return
+                    runCatching {
+                        val base = stream as java.util.stream.Stream<Any?>
+                        param.result = java.util.stream.Stream.concat(
+                            base,
+                            java.util.stream.Stream.of<Any?>(factory)
+                        )
+                    }
+                }
+            }
+        )
     }
 
     private fun hookTransientTaskbar(lpparam: XC_LoadPackage.LoadPackageParam) {
