@@ -1,7 +1,6 @@
 package com.buildsession.betterYAMF.manager.ui.setting
 
 import android.content.Intent
-import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -11,7 +10,6 @@ import androidx.appcompat.widget.PopupMenu
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.preference.PreferenceManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
 import com.buildsession.betterYAMF.R
@@ -49,7 +47,6 @@ class SettingActivity : AppCompatActivity() {
     }
 
     lateinit var config: YAMFConfig
-    private val preference: SharedPreferences by lazy { PreferenceManager.getDefaultSharedPreferences(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,7 +76,6 @@ class SettingActivity : AppCompatActivity() {
                         config = YAMFConfig().also {
                             if (Build.VERSION.SDK_INT >= API_37) it.windowMode = 0
                         }
-                        preference.edit().putBoolean("useAppList", true).apply()
                         applyConfigToViews()
                         YAMFManagerProxy.updateConfig(gson.toJson(config))
                     }
@@ -88,15 +84,21 @@ class SettingActivity : AppCompatActivity() {
             btnFlags.setOnClickListener {
                 val checks = BooleanArray(flags.size) { i -> config.flags and (1 shl i) != 0 }
                 MaterialAlertDialogBuilder(this@SettingActivity)
+                    .setTitle(R.string.flags)
                     .setMultiChoiceItems(flags.toTypedArray(), checks) { _, i, c ->
                         checks[i] = c
-                        btnFlags.text = checks.foldIndexed(0) { i, f, b -> if (b) f + (1 shl i) else f }.toString()
                     }
-                    .setPositiveButton("about") { _, _ ->
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        val newFlags = checks.foldIndexed(0) { i, f, b -> if (b) f or (1 shl i) else f }
+                        btnFlags.text = newFlags.toString()
+                        ConfigStore.update { it.flags = newFlags }
+                    }
+                    .setNeutralButton("about") { _, _ ->
                         startActivity(Intent(Intent.ACTION_VIEW).apply {
                             data = "https://cs.android.com/android/platform/superproject/+/master:frameworks/base/core/java/android/hardware/display/DisplayManager.java".toUri()
                         })
                     }
+                    .setNegativeButton(android.R.string.cancel, null)
                     .show()
             }
             btnWindowsfy.setOnClickListener {
@@ -188,8 +190,6 @@ class SettingActivity : AppCompatActivity() {
             sHookLauncherHookTaskbar.isChecked = config.hookLauncher.hookTaskbar
             sHookLauncherHookPopup.isChecked = config.hookLauncher.hookPopup
             sHookLauncherHookTransientTaskbar.isChecked = config.hookLauncher.hookTransientTaskbar
-            sUseAppList.isChecked = preference.getBoolean("useAppList", true)
-            sForceShowIME.isChecked = config.showForceShowIME
             sForcePreventRelaunch.isChecked = config.forcePreventRelaunch
             sliderRounded.value = config.windowRoundedCorner.toFloat()
             sliderAnimationSpeed.value = config.animationSpeed
@@ -299,10 +299,8 @@ class SettingActivity : AppCompatActivity() {
                 live.hookLauncher.hookTaskbar = sHookLauncherHookTaskbar.isChecked
                 live.hookLauncher.hookPopup = sHookLauncherHookPopup.isChecked
                 live.hookLauncher.hookTransientTaskbar = sHookLauncherHookTransientTaskbar.isChecked
-                live.showForceShowIME = sForceShowIME.isChecked
                 live.forcePreventRelaunch = sForcePreventRelaunch.isChecked
             }
-            preference.edit().putBoolean("useAppList", sUseAppList.isChecked).apply()
         }
         // Keep the launcher in sync with whatever was saved when leaving.
         pushLauncherConfig()

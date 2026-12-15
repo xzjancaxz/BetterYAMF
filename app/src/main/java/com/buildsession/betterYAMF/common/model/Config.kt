@@ -1,15 +1,16 @@
 package com.buildsession.betterYAMF.common.model
 
 data class Config(
-    var schemaVersion: Int = 1,
+    var schemaVersion: Int = 2,
     var reduceDPI: Int = 50,
     /*
+     * VIRTUAL_DISPLAY_FLAG_PUBLIC                          1 << 0
      * VIRTUAL_DISPLAY_FLAG_SECURE                          1 << 2
      * VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT            1 << 7
      * VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS  1 << 9
      * VIRTUAL_DISPLAY_FLAG_TRUSTED                         1 << 10
      */
-    var flags: Int = 1668,
+    var flags: Int = 1669,
     var coloredController: Boolean = false,
     /*
      * 0: move task only
@@ -31,7 +32,6 @@ data class Config(
     var defaultWindowWidth: Int = 280,
     var defaultWindowHeight: Int = 380,
     var hookLauncher: HookLauncher = HookLauncher(),
-    var showForceShowIME: Boolean = false,
     /* Sidebar side: the bar only lives against an edge, never mid screen. */
     var sidebarOnRight: Boolean = true,
     var portraitY: Int = 0,

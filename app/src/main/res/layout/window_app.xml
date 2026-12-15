@@ -142,16 +142,15 @@
             android:visibility="invisible"
             android:clipChildren="false"
             android:clipToPadding="false"
-            app:cardBackgroundColor="?attr/colorSurface"
-            app:cardElevation="12dp"
-            app:strokeColor="#24FFFFFF"
-            app:strokeWidth="1dp">
+            app:cardBackgroundColor="@android:color/transparent"
+            app:cardElevation="0dp"
+            app:strokeWidth="0dp">
 
             <androidx.constraintlayout.widget.ConstraintLayout
                 android:id="@+id/background"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="?attr/colorSurface"
+                android:background="@android:color/transparent"
                 android:clipChildren="false"
                 android:clipToPadding="false">
 

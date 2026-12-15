@@ -51,8 +51,6 @@
     <string name="taskbar_hook">支持任务栏启动小窗</string>
     <string name="app_long_press_hook">支持长按应用启动小窗</string>
     <string name="transient_taskbar_hook">支持临时任务栏启动小窗</string>
-    <string name="use_app_list">使用应用列表</string>
-    <string name="force_show_ime">强制显示输入法</string>
     <string name="force_prevent_relaunch">强制阻止窗口重载</string>
     <string name="launcher_might_need_to_be_restarted_twice_for_hooks_to_take_effect">* 桌面启动器可能需要重启两次才能生效</string>
     <string name="current_to_window">将当前应用切换为小窗</string>

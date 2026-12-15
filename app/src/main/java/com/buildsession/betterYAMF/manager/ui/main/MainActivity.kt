@@ -229,10 +229,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         return when(item.itemId) {
-            R.id.new_window -> {
-                YAMFManagerProxy.createWindow()
-                true
-            }
             R.id.channel -> {
                 startActivity(Intent(Intent.ACTION_VIEW).apply {
                     data = "https://t.me/+HjGegWE9jBM0N2Rl".toUri()

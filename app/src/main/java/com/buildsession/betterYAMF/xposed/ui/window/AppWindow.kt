@@ -173,6 +173,8 @@ class AppWindow(
     private var opacitySliderValue = 1f
     /** True while a corner resize handle is being dragged. */
     private var isUserResizing = false
+    /** Contrast color for the header icons while Colored Controller is active. */
+    private var controllerContrastColor: Int? = null
     private var orientationReadErrorLogged = false
     /**
      * Resizing a window that hosts a virtual display forces the app to lay
@@ -704,17 +706,22 @@ class AppWindow(
                 bootstrapSurface,
                 vdFlags
             )
-            // A private virtual display (the default) is only visible to the
-            // system uid that created it. Games using Play Games resolve their
-            // display from the Google Play Services process: the lookup returned
-            // null and the game crashed on launch ("display must not be null").
-            // A public display is visible to every app, like a real secondary
-            // screen. If the ROM refuses the flag, fall back to a private one.
-            virtualDisplay = runCatching {
-                createWith(baseFlags or DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC)
-            }.getOrElse { error ->
-                Log.w(TAG, "Public virtual display not allowed, using a private one", error)
-                createWith(baseFlags)
+            // The PUBLIC bit is controlled by the Flags setting (enabled by
+            // default, migrated from old configs). A public display is visible
+            // to every app, like a real secondary screen; if the ROM refuses
+            // the flag, fall back to a private one. When PUBLIC is unchecked
+            // the display is created private directly.
+            val wantsPublic = (flags and DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC) != 0
+            val privateFlags = baseFlags and DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC.inv()
+            virtualDisplay = if (wantsPublic) {
+                runCatching {
+                    createWith(baseFlags)
+                }.getOrElse { error ->
+                    Log.w(TAG, "Public virtual display not allowed, using a private one", error)
+                    createWith(privateFlags)
+                }
+            } else {
+                createWith(privateFlags)
             }
             lastSurfaceWidth = initialWidth
             lastSurfaceHeight = initialHeight
@@ -867,8 +874,11 @@ class AppWindow(
     /** Applies the pin look/behaviour: handle when free, opacity slider when fixed. */
     private fun updatePinState() {
         if (!::binding.isInitialized) return
+        val iconColor = controllerContrastColor
+        val pinOnColor = iconColor ?: Color.WHITE
+        val pinOffColor = iconColor?.let { ColorUtils.setAlphaComponent(it, 0x80) } ?: PIN_OFF_COLOR
         binding.ibBarPin.imageTintList =
-            ColorStateList.valueOf(if (isPinned) Color.WHITE else PIN_OFF_COLOR)
+            ColorStateList.valueOf(if (isPinned) pinOnColor else pinOffColor)
         binding.ibBarPin.isSelected = isPinned
         binding.ibBarPin.contentDescription = if (isPinned) "Unpin" else "Pin"
         binding.cvBar.visibility = if (isPinned) View.GONE else View.VISIBLE
@@ -884,8 +894,9 @@ class AppWindow(
         )
         headerButtons.forEach { button ->
             button.isEnabled = !isPinned
-            button.imageTintList =
-                ColorStateList.valueOf(if (isPinned) PIN_OFF_COLOR else Color.WHITE)
+            button.imageTintList = ColorStateList.valueOf(
+                if (isPinned) PIN_OFF_COLOR else (iconColor ?: Color.WHITE)
+            )
             button.alpha = if (isPinned) 0.6f else 1f
         }
         binding.ibLeftResize.isEnabled = !isPinned
@@ -1060,37 +1071,40 @@ class AppWindow(
         val topActivity = taskInfo.topActivity ?: taskInfo.baseActivity ?: return
         val taskDescription = taskInfo.taskDescription
         val backgroundColor = taskDescription?.backgroundColor ?: Color.TRANSPARENT
-        val signature = "${taskInfo.taskId}:$topActivity:$backgroundColor"
+        val signature = "${taskInfo.taskId}:$topActivity:$backgroundColor:${config.coloredController}"
         if (signature == lastTaskSignature) return
         lastTaskSignature = signature
 
         val userId = runCatching { taskInfo.getObjectAs<Int>("userId") }.getOrDefault(0)
         updateAppIcon(topActivity, userId)
+        applyControllerColors(backgroundColor)
+    }
 
-        val statusBarColor = backgroundColor
-        val navigationBarColor = backgroundColor
-
-        if (config.coloredController) {
-            val onStateBar = if (MaterialColors.isColorLight(ColorUtils.compositeColors(statusBarColor, backgroundColor)) xor ((context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)) {
-                context.theme.getAttr(com.google.android.material.R.attr.colorOnPrimaryContainer).data
+    /**
+     * Colored Controller paints the visible header (ibSuper) with the hosted
+     * app's task background and gives the visible header icons a contrasting
+     * tint. Transparent/unknown colors fall back to the default dark header.
+     */
+    private fun applyControllerColors(backgroundColor: Int) {
+        if (config.coloredController && Color.alpha(backgroundColor) != 0) {
+            val headerColor = ColorUtils.setAlphaComponent(backgroundColor, 0xFF)
+            binding.ibSuper.backgroundTintList = ColorStateList.valueOf(headerColor)
+            val darkTheme = (context.resources.configuration.uiMode and
+                Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            controllerContrastColor = if (MaterialColors.isColorLight(headerColor) xor darkTheme) {
+                context.theme.getAttr(
+                    com.google.android.material.R.attr.colorOnPrimaryContainer
+                ).data
             } else {
-                context.theme.getAttr(com.google.android.material.R.attr.colorOnPrimary).data
+                context.theme.getAttr(
+                    com.google.android.material.R.attr.colorOnPrimary
+                ).data
             }
-
-            binding.ibClose.imageTintList = ColorStateList.valueOf(onStateBar)
-            binding.background.setBackgroundColor(navigationBarColor)
-
-            val onNavigationBar = if (MaterialColors.isColorLight(ColorUtils.compositeColors(navigationBarColor, backgroundColor)) xor ((context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)) {
-                context.theme.getAttr(com.google.android.material.R.attr.colorOnPrimaryContainer).data
-            } else {
-                context.theme.getAttr(com.google.android.material.R.attr.colorOnPrimary).data
-            }
-
-            binding.ibMinimize.imageTintList = ColorStateList.valueOf(onNavigationBar)
-            binding.ibFullscreen.imageTintList = ColorStateList.valueOf(onNavigationBar)
-            binding.ibRightResize.imageTintList = ColorStateList.valueOf(onNavigationBar)
-            binding.ibLeftResize.imageTintList = ColorStateList.valueOf(onNavigationBar)
+        } else {
+            binding.ibSuper.backgroundTintList = null
+            controllerContrastColor = null
         }
+        updatePinState()
     }
 
     private fun updateAppIcon(componentName: android.content.ComponentName, userId: Int) {
@@ -1452,16 +1466,31 @@ class AppWindow(
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-        if (!isResize) return
+        if (isDestroyed || width <= 0 || height <= 0) return
         val targetWidth = if (!isMini) width else width * 2 + halfWidth
         val targetHeight = if (!isMini) height else height * 2 + halfHeight
         if (!isMini) {
             halfWidth = width % 2
             halfHeight = height % 2
         }
-        // TextureView fallback gets the same coalescing as the SurfaceView path.
-        scheduleResizeCommit(150L) { resizeVirtualDisplay(targetWidth, targetHeight) }
+        // Same coalescing as the SurfaceView path: while the user drags the
+        // resize handles, commit once the size stabilises; otherwise apply the
+        // new size now (throttled) like SurfaceHolder.Callback.surfaceChanged.
+        if (isResize) {
+            scheduleResizeCommit(150L) { resizeVirtualDisplay(targetWidth, targetHeight) }
+            surface.setDefaultBufferSize(targetWidth, targetHeight)
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSurfaceResizeTime < 100L) {
+            scheduleResizeCommit((100L - (now - lastSurfaceResizeTime)).coerceAtLeast(1L)) {
+                resizeVirtualDisplay(targetWidth, targetHeight)
+            }
+        } else {
+            resizeVirtualDisplay(targetWidth, targetHeight)
+        }
         surface.setDefaultBufferSize(targetWidth, targetHeight)
+        binding.root.postDelayed({ if (!isDestroyed) keepInScreen(animate = false) }, 120L)
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -2154,6 +2183,15 @@ class AppWindow(
         (surfaceView as? SurfaceView)?.holder?.surface?.takeIf { it.isValid }?.let { surface ->
             if (!isDestroyed && ::virtualDisplay.isInitialized) virtualDisplay.surface = surface
         }
+        (surfaceView as? TextureView)?.surfaceTexture?.let { surfaceTexture ->
+            if (!isDestroyed && ::virtualDisplay.isInitialized) {
+                if (textureSurface == null || textureSurface?.isValid != true) {
+                    textureSurface?.release()
+                    textureSurface = Surface(surfaceTexture)
+                }
+                virtualDisplay.surface = textureSurface
+            }
+        }
         cancelVirtualDisplayTouch()
         YAMFManager.moveToTop(windowId)
         updateFocusedDisplay(displayId)
@@ -2194,6 +2232,15 @@ class AppWindow(
             val holder = (surfaceView as? SurfaceView)?.holder
             if (holder != null && holder.surface.isValid) {
                 virtualDisplay.surface = holder.surface
+            } else if (surfaceView is TextureView) {
+                val texture = surfaceView as TextureView
+                texture.surfaceTexture?.let { surfaceTexture ->
+                    if (textureSurface == null || textureSurface?.isValid != true) {
+                        textureSurface?.release()
+                        textureSurface = Surface(surfaceTexture)
+                    }
+                    virtualDisplay.surface = textureSurface
+                }
             }
             // While the phone is locked the hosted activity is stopped and its
             // window ends up GONE, so the card stays black. Starting it again

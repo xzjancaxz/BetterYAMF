@@ -145,20 +145,41 @@ fun moveTaskVerified(context: Context, cmd: StartCmd, displayId: Int) {
 }
 
 fun StartCmd.startAuto(displayId: Int) {
-    when {
-        // Starting a fresh activity in the display is the only path that reliably
-        // renders: a task moved with moveRootTaskToDisplay keeps its windows
-        // INVISIBLE, so the virtual display shows black even though the task and
-        // its activity look correct in dumpsys.
-        canStartActivity -> {
-            runCatching {
-                startActivity(Instances.systemContext, componentName!!, userId!!, displayId)
-            }.onException {
-                TipUtil.showToast("can't start activity $componentName")
+    fun startFresh() {
+        val component = componentName ?: return
+        val user = userId ?: 0
+        runCatching {
+            startActivity(Instances.systemContext, component, user, displayId)
+        }.onException {
+            TipUtil.showToast("can't start activity $component")
+        }
+    }
+    // Honour the Launch Method setting:
+    // 0 Move Task   -> move the existing task to the display (fall back to a
+    //                  fresh activity only when no task is known, e.g. App List)
+    // 1 Start Activity -> always launch a fresh activity on the display
+    // 2 Hybrid      -> try moving the task, verify it became visible on top, and
+    //                  fall back to a fresh activity when it did not
+    when (YAMFManager.config.windowfy) {
+        0 -> {
+            if (canMoveTask) {
+                runCatching { moveTask(taskId!!, displayId) }.onException {
+                    TipUtil.showToast("Unable to move task $taskId")
+                }
+            } else {
+                startFresh()
             }
         }
-        canMoveTask -> {
-            moveTaskVerified(Instances.systemContext, this, displayId)
+        1 -> {
+            if (canStartActivity) startFresh()
+            else if (canMoveTask) moveTaskVerified(Instances.systemContext, this, displayId)
+        }
+        else -> {
+            if (canMoveTask) {
+                moveTaskVerified(Instances.systemContext, this, displayId)
+            } else if (canStartActivity) {
+                startFresh()
+            }
         }
     }
 }

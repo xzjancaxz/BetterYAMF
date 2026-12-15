@@ -89,11 +89,9 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private var hookTaskbarEnabled = false
     private var hookTransientTaskbarEnabled = false
     private var taskbarHookInstalled = false
-    private var transientHookInstalled = false
     private var currentLpparam: XC_LoadPackage.LoadPackageParam? = null
     private var recentHookErrorLogged = false
     private var popupHookErrorLogged = false
-    private var recentShortcutLogged = false
     private var lastConfigRequestAt = 0L
     private var popupFactory: Any? = null
     private val popupShortcutInstances: MutableSet<Any> =
@@ -444,6 +442,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         // broadcast without restarting the launcher.
         runCatching { hookRecent(lpparam) }.onFailure { log(TAG, "hook recent failed", it) }
         runCatching { hookPopup(lpparam) }.onFailure { log(TAG, "hook popup failed", it) }
+        runCatching { hookTransientTaskbar(lpparam) }
+            .onFailure { log(TAG, "hook transient failed", it) }
 
         runCatching {
             findMethod("com.android.launcher3.Launcher") {
@@ -471,7 +471,6 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 if (intent != null) applyLauncherConfig(intent)
             }
             configReceiverReady = true
-            log(TAG, "config receiver registered")
         }.onFailure { log(TAG, "config receiver failed", it) }
         if (!configReceiverReady) return
         requestLauncherConfig(app, force = true)
@@ -485,7 +484,6 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val now = SystemClock.uptimeMillis()
         if (!force && now - lastConfigRequestAt < 1500L) return
         lastConfigRequestAt = now
-        log(TAG, "requesting launcher config sender=${app.packageName}")
         runCatching {
             app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
                 putExtra("sender", app.packageName)
@@ -516,18 +514,12 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         hookTransientTaskbarEnabled =
             intent.getBooleanExtra(EXTRA_HOOK_TRANSIENT_TASKBAR, false)
         configReceived = true
-        log(TAG, "launcher config received hookRecents=$hookRecentsEnabled hookPopup=$hookPopupEnabled")
         val lpparam = currentLpparam
         if (lpparam != null) {
             if (hookTaskbarEnabled && !taskbarHookInstalled) {
                 taskbarHookInstalled = true
                 runCatching { hookTaskbar(lpparam) }
                     .onFailure { error -> log(TAG, "hook taskbar failed", error) }
-            }
-            if (hookTransientTaskbarEnabled && !transientHookInstalled) {
-                transientHookInstalled = true
-                runCatching { hookTransientTaskbar(lpparam) }
-                    .onFailure { error -> log(TAG, "hook transient failed", error) }
             }
         }
     }
@@ -645,10 +637,6 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         action, activity, itemInfo, originalView
                     )
                     shortcuts.add(shortcut)
-                    if (!recentShortcutLogged) {
-                        recentShortcutLogged = true
-                        log(TAG, "recent shortcut added task=$taskId component=$component")
-                    }
                 }.onFailure { error ->
                     if (!recentHookErrorLogged) {
                         recentHookErrorLogged = true
@@ -844,7 +832,23 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     private fun hookTransientTaskbar(lpparam: XC_LoadPackage.LoadPackageParam) {
-        // log(TAG, "hooking transient taskbar ${lpparam.packageName}")
+        // Same approach as reYAMF/YAMFsquared: force Launcher3's transient
+        // taskbar mode by making DisplayController.isTransientTaskbar() return
+        // true. Both the static(Context) and instance overloads exist on some
+        // builds, so hook every overload and gate the result with the live
+        // config flag.
+        val displayController = runCatching {
+            XposedHelpers.findClass(
+                "com.android.launcher3.util.DisplayController", lpparam.classLoader
+            )
+        }.getOrNull() ?: return
+        XposedBridge.hookAllMethods(
+            displayController, "isTransientTaskbar", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (hookTransientTaskbarEnabled) param.result = true
+                }
+            }
+        )
     }
 
     private fun showDropZone(context: android.content.Context) {

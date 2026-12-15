@@ -51,8 +51,6 @@
     <string name="taskbar_hook">Taskbar Hook</string>
     <string name="app_long_press_hook">App Long Press Hook</string>
     <string name="transient_taskbar_hook">Transient Taskbar Hook</string>
-    <string name="use_app_list">Use App List</string>
-    <string name="force_show_ime">Force Show IME</string>
     <string name="force_prevent_relaunch">Force Prevent Window Relaunch</string>
     <string name="launcher_might_need_to_be_restarted_twice_for_hooks_to_take_effect">* Launcher might need to be restarted twice for hooks to take effect</string>
     <string name="current_to_window">Current to window</string>

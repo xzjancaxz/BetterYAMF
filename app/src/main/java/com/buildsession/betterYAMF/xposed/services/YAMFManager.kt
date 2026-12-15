@@ -236,18 +236,11 @@ object YAMFManager : IYAMFManager.Stub() {
             val targets = mutableListOf<String>()
             intent.getStringExtra("sender")?.let(targets::add)
             targets += LAUNCHER_PACKAGES
-            log(TAG, "launcher config requested by ${intent.getStringExtra("sender")}")
             targets.distinct().forEach { pkg ->
                 val delivery = Intent(payload).apply { `package` = pkg }
-                // Deliver both through the system context and through the
-                // activity manager helper: one of the two paths may be
-                // restricted on a given ROM, and the launcher only needs to
-                // receive the same config once.
-                runCatching { systemContext.sendBroadcast(Intent(delivery)) }
-                    .onFailure { log(TAG, "config sendBroadcast failed for $pkg", it) }
                 runCatching {
-                    ActivityManagerApis.broadcastIntent(Intent(delivery), 0)
-                }.onFailure { log(TAG, "config AM broadcast failed for $pkg", it) }
+                    ActivityManagerApis.broadcastIntent(delivery, 0)
+                }.onFailure { log(TAG, "config broadcast failed for $pkg", it) }
             }
         }
 
@@ -255,6 +248,15 @@ object YAMFManager : IYAMFManager.Stub() {
         config = runCatching {
             gson.fromJson(configFile.readText(), Config::class.java)
         }.getOrNull() ?: Config()
+        // Schema 2: VIRTUAL_DISPLAY_FLAG_PUBLIC is now driven by the Flags
+        // setting and enabled by default. Older configs lack the bit, so add it
+        // once and persist the migrated config.
+        if (config.schemaVersion < 2) {
+            config.schemaVersion = 2
+            config.flags = config.flags or android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+            runCatching { configFile.writeText(gson.toJson(config)) }
+                .onFailure { log(TAG, "unable to persist migrated config", it) }
+        }
         // log(TAG, "config: $config")
     }
 
@@ -532,6 +534,10 @@ object YAMFManager : IYAMFManager.Stub() {
         // receiver on the main thread, so that null would take system_server down.
         if (runCatching { parsed.hookLauncher.hookRecents }.isFailure) {
             parsed.hookLauncher = Config.HookLauncher()
+        }
+        if (parsed.schemaVersion < 2) {
+            parsed.schemaVersion = 2
+            parsed.flags = parsed.flags or android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
         }
         config = parsed
 
