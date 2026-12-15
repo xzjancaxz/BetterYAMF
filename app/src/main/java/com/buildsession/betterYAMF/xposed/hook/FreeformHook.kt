@@ -14,13 +14,21 @@ object FreeformHook {
     private const val TAG = "reYAMF_FreeformHook"
     private const val WINDOWING_MODE_FULLSCREEN = 1
     private const val WINDOWING_MODE_FREEFORM = 5
+    private val scaledSurfaceTasks = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val scaledInputTasks = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
 
     fun init(classLoader: ClassLoader) {
         runCatching { hookRelaunch(classLoader) }.onFailure { log(TAG, "hookRelaunch failed", it) }
         runCatching { hookAdditionalRelaunchPoints(classLoader) }.onFailure { log(TAG, "hookAdditionalRelaunchPoints failed", it) }
-        runCatching { hookConfigSpoofing(classLoader) }.onFailure { log(TAG, "hookConfigSpoofing failed", it) }
-        runCatching { hookSurfaceScaling(classLoader) }.onFailure { log(TAG, "hookSurfaceScaling failed", it) }
-        runCatching { hookInputScaling(classLoader) }.onFailure { log(TAG, "hookInputScaling failed", it) }
+        // The fullscreen-config spoofing/scaling path relies on newer WMS
+        // behaviour. On Android 14 it makes the hosted task render fullscreen
+        // behind the overlay instead of inside its freeform bounds, so keep the
+        // real freeform window there and only use spoofing on newer releases.
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            runCatching { hookConfigSpoofing(classLoader) }.onFailure { log(TAG, "hookConfigSpoofing failed", it) }
+            runCatching { hookSurfaceScaling(classLoader) }.onFailure { log(TAG, "hookSurfaceScaling failed", it) }
+            runCatching { hookInputScaling(classLoader) }.onFailure { log(TAG, "hookInputScaling failed", it) }
+        }
     }
 
     private fun shouldForcePreventRelaunch(activityRecord: Any): Boolean {
@@ -208,7 +216,8 @@ object FreeformHook {
                 
                 XposedHelpers.callMethod(transaction, "setMatrix", surfaceControl, scaleX, 0f, 0f, scaleY)
                 XposedHelpers.callMethod(transaction, "setPosition", surfaceControl, physicalBounds.left.toFloat(), physicalBounds.top.toFloat())
-            } else {
+                scaledSurfaceTasks.add(taskId)
+            } else if (scaledSurfaceTasks.remove(taskId)) {
                 // Leaving smooth freeform (e.g. sent to fullscreen): undo the
                 // scaled/positioned task surface so it renders normally again.
                 runCatching {
@@ -250,7 +259,8 @@ object FreeformHook {
                         
                         val inputWindowHandleWrapper = param.args[0]
                         XposedHelpers.callMethod(inputWindowHandleWrapper, "setScaleFactor", inputScale)
-                    } else {
+                        scaledInputTasks.add(taskId)
+                    } else if (scaledInputTasks.remove(taskId)) {
                         runCatching {
                             XposedHelpers.callMethod(param.args[0], "setScaleFactor", 1.0f)
                         }
