@@ -232,8 +232,6 @@ class AppWindow(
     private var lastClickTime = 0L
     private val DOUBLE_CLICK_TIME_DELTA: Long = 300
     private var isSuperShown = false
-    private var cornerDropZoneView: CornerDropZoneView? = null
-    private var currentHighlightedCorner = -1
     private var hostedTaskValidationToken = 0
     private var hostedTaskWatchdogStarted = false
 
@@ -988,10 +986,6 @@ class AppWindow(
             runCatching { Instances.windowManager.removeViewImmediate(binding.root) }
             runCatching { Instances.windowManager.removeViewImmediate(bindingLeftBackGesture.root) }
             runCatching { Instances.windowManager.removeViewImmediate(bindingRightBackGesture.root) }
-            cornerDropZoneView?.let {
-                runCatching { Instances.windowManager.removeViewImmediate(it) }
-                cornerDropZoneView = null
-            }
         }
     }
 
@@ -1515,19 +1509,7 @@ class AppWindow(
 
         xFlingAnimation?.cancel()
         yFlingAnimation?.cancel()
-        val dropTarget = currentHighlightedCorner
-        currentHighlightedCorner = -1
-        hideCornerDropZone()
-
-        if (event.action == MotionEvent.ACTION_CANCEL) {
-            keepInScreen()
-            return
-        }
-        when (dropTarget) {
-            in 0..3 -> changeMini(dropTarget)
-            4, 5 -> changeCollapsed()
-            else -> keepInScreen()
-        }
+        keepInScreen()
     }
 
     private fun getScreenSize(expectedRotation: Int? = null): Pair<Int, Int> {
@@ -2326,7 +2308,6 @@ class AppWindow(
             val params = binding.root.layoutParams as? WindowManager.LayoutParams ?: return false
             startX = params.x
             startY = params.y
-            currentHighlightedCorner = -1
             return true
         }
 
@@ -2349,9 +2330,6 @@ class AppWindow(
             last2Y = lastY
             lastX = e2.rawX
             lastY = e2.rawY
-
-            showCornerDropZone()
-            currentHighlightedCorner = cornerDropZoneView?.updateHighlight(e2.rawX, e2.rawY) ?: -1
             return true
         }
 
@@ -2364,7 +2342,6 @@ class AppWindow(
             e1 ?: return false
             if (isPinned) return false
             if (e1.source == InputDevice.SOURCE_MOUSE) return false
-            if (currentHighlightedCorner != -1) return false
             if (isDestroyed || !binding.root.isAttachedToWindow) return false
             val params = binding.root.layoutParams as? WindowManager.LayoutParams ?: return false
             val displayMetrics = getRealScreenMetrics()
@@ -2439,150 +2416,4 @@ class AppWindow(
             return true
         }
     })
-
-    private fun showCornerDropZone() {
-        if (cornerDropZoneView == null) {
-            cornerDropZoneView = CornerDropZoneView(context)
-            val lp = WindowManager.LayoutParams().apply {
-                type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                format = PixelFormat.TRANSLUCENT
-                flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                width = WindowManager.LayoutParams.MATCH_PARENT
-                height = WindowManager.LayoutParams.MATCH_PARENT
-            }
-            cornerDropZoneView?.let { view ->
-                runCatching { Instances.windowManager.addView(view, lp) }
-                    .onFailure { cornerDropZoneView = null }
-            }
-        }
-        cornerDropZoneView?.visibility = View.VISIBLE
-    }
-
-    private fun hideCornerDropZone() {
-        cornerDropZoneView?.visibility = View.GONE
-    }
-
-    private inner class CornerDropZoneView(context: Context) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        private val radius: Float
-            get() {
-                val dm = getRealScreenMetrics()
-                return if (dm.widthPixels > dm.heightPixels) {
-                    dm.heightPixels * 0.20f
-                } else {
-                    dm.widthPixels * 0.20f
-                }
-            }
-        private val proximityRadius: Float
-            get() = radius * 1.75f
-        
-        private var currentCorner = -1 // -1: none, 0: TL, 1: TR, 2: BL, 3: BR
-        private var isInsideActiveZone = false
-
-        init {
-            paint.style = Paint.Style.FILL
-            dashPaint.style = Paint.Style.STROKE
-            dashPaint.strokeWidth = 2f.dpToPx()
-            dashPaint.pathEffect = DashPathEffect(floatArrayOf(10f.dpToPx(), 10f.dpToPx()), 0f)
-        }
-
-        fun updateHighlight(rawX: Float, rawY: Float): Int {
-            if (isCollapsed) return -1 // Collapsed mode: no edge interaction
-
-            val dm = getRealScreenMetrics()
-            val sw = dm.widthPixels.toFloat()
-            val sh = dm.heightPixels.toFloat()
-            
-            val x = rawX
-            val y = rawY
-            
-            if (sw == 0f || sh == 0f) return -1
-
-            // Calculate distance to each corner using orientation-corrected coordinates
-            val distTL = sqrt(x.pow(2) + y.pow(2))
-            val distTR = sqrt((sw - x).pow(2) + y.pow(2))
-            val distBL = sqrt(x.pow(2) + (sh - y).pow(2))
-            val distBR = sqrt((sw - x).pow(2) + (sh - y).pow(2))
-
-            val minDist = min(distTL, min(distTR, min(distBL, distBR)))
-            
-            val corner = if (!isMini) { // Only Normal mode allows corner interaction
-                when {
-                    distTL == minDist && distTL < proximityRadius -> 0
-                    distTR == minDist && distTR < proximityRadius -> 1
-                    distBL == minDist && distBL < proximityRadius -> 2
-                    distBR == minDist && distBR < proximityRadius -> 3
-                    else -> -1
-                }
-            } else -1
-
-            if (corner != -1) {
-                currentCorner = corner
-                isInsideActiveZone = minDist < radius
-            } else {
-                // Check sides: 4 for Left, 5 for Right. Both Normal and Mini modes allow side interaction
-                currentCorner = when {
-                    x < proximityRadius -> 4
-                    x > sw - proximityRadius -> 5
-                    else -> -1
-                }
-                // Active zone: 5% width, 80% height centered
-                isInsideActiveZone = when (currentCorner) {
-                    4 -> x < sw * 0.05f && y > sh * 0.1f && y < sh * 0.9f
-                    5 -> x > sw * 0.95f && y > sh * 0.1f && y < sh * 0.9f
-                    else -> false
-                }
-            }
-
-            invalidate()
-            return if (isInsideActiveZone) currentCorner else -1
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val dm = getRealScreenMetrics()
-            val w = dm.widthPixels.toFloat()
-            val h = dm.heightPixels.toFloat()
-            if (w == 0f || h == 0f || currentCorner == -1) return
-
-            when (currentCorner) {
-                0 -> drawCorner(canvas, 0f, 0f, 0f, 90f) // TL
-                1 -> drawCorner(canvas, w, 0f, 90f, 90f) // TR
-                2 -> drawCorner(canvas, 0f, h, 270f, 90f) // BL
-                3 -> drawCorner(canvas, w, h, 180f, 90f) // BR
-                4 -> drawSide(canvas, 0f, h * 0.1f, w * 0.05f, h * 0.9f) // Left
-                5 -> drawSide(canvas, w * 0.95f, h * 0.1f, w, h * 0.9f) // Right
-            }
-        }
-
-        private fun drawCorner(canvas: Canvas, cx: Float, cy: Float, startAngle: Float, sweepAngle: Float) {
-            val color = if (isInsideActiveZone) Color.parseColor("#CC61D4FF") else Color.parseColor("#40FFFFFF")
-            val strokeColor = if (isInsideActiveZone) Color.parseColor("#FF61D4FF") else Color.WHITE
-
-            paint.color = color
-            dashPaint.color = strokeColor
-
-            val rectF = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
-            canvas.drawArc(rectF, startAngle, sweepAngle, true, paint)
-            canvas.drawArc(rectF, startAngle, sweepAngle, true, dashPaint)
-        }
-
-        private fun drawSide(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float) {
-            val color = if (isInsideActiveZone) Color.parseColor("#CC61D4FF") else Color.parseColor("#40FFFFFF")
-            val strokeColor = if (isInsideActiveZone) Color.parseColor("#FF61D4FF") else Color.WHITE
-
-            paint.color = color
-            dashPaint.color = strokeColor
-
-            val rectF = RectF(left, top, right, bottom)
-            val rx = 10f.dpToPx()
-            canvas.drawRoundRect(rectF, rx, rx, paint)
-            canvas.drawRoundRect(rectF, rx, rx, dashPaint)
-        }
-    }
 }
-
