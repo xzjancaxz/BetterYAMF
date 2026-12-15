@@ -901,6 +901,18 @@ class AppWindow(
     private fun setPinned(pinned: Boolean) {
         if (isDestroyed || !::binding.isInitialized) return
         isPinned = pinned
+        if (!pinned) {
+            // The opacity slider only exists while pinned. Leaving pinned mode
+            // restores normal opacity, otherwise a lowered opacity would stay
+            // with no way to change it back.
+            windowOpacity = 1f
+            opacitySliderValue = 1f
+            val params = binding.root.layoutParams as? WindowManager.LayoutParams
+            if (params != null && params.alpha != 1f) {
+                params.alpha = 1f
+                runCatching { Instances.windowManager.updateViewLayout(binding.root, params) }
+            }
+        }
         updatePinState()
     }
 
