@@ -566,6 +566,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         )
         val shortcutConstructor = remoteActionShortcutClass.constructors.firstOrNull {
             it.parameterCount == 4
+        } ?: remoteActionShortcutClass.constructors.firstOrNull {
+            it.parameterCount == 3
         } ?: return
         shortcutConstructor.isAccessible = true
         val moduleIcon = runCatching {
@@ -583,11 +585,12 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     // (e.g. while scrolling); do not create one just for us.
                     if (shortcuts.isEmpty()) return
                     val taskView = param.args.getOrNull(0) as? View ?: return
-                    val container = param.args.getOrNull(2) ?: return
+                    val container = param.args.getOrNull(2)
                     val task = runCatching { XposedHelpers.callMethod(taskView, "getTask") }
                         .getOrNull()
-                        ?: runCatching { XposedHelpers.callMethod(container, "getTask") }
-                            .getOrNull()
+                        ?: container?.let {
+                            runCatching { XposedHelpers.callMethod(it, "getTask") }.getOrNull()
+                        }
                         ?: return
                     val key = runCatching { XposedHelpers.getObjectField(task, "key") }
                         .getOrNull() ?: return
@@ -596,9 +599,9 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val userId = runCatching { XposedHelpers.getIntField(key, "userId") }
                         .getOrDefault(0)
                     if (taskId <= 0) return
-                    val itemInfo = runCatching {
-                        XposedHelpers.callMethod(container, "getItemInfo")
-                    }.getOrNull() ?: runCatching {
+                    val itemInfo = container?.let {
+                        runCatching { XposedHelpers.callMethod(it, "getItemInfo") }.getOrNull()
+                    } ?: runCatching {
                         XposedHelpers.getObjectField(shortcuts.first(), "mItemInfo")
                     }.getOrNull() ?: return
                     val component = runCatching {
@@ -607,9 +610,11 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         XposedHelpers.getObjectField(task, "topActivity") as? ComponentName
                     }.getOrNull() ?: return
                     val activity = taskView.context
-                    val originalView = runCatching {
-                        XposedHelpers.callMethod(container, "getIconView") as? View
-                    }.getOrNull()
+                    val originalView = container?.let {
+                        runCatching {
+                            XposedHelpers.callMethod(it, "getIconView") as? View
+                        }.getOrNull()
+                    }
                     // Do not set a package or data URI on this intent. A
                     // PendingIntent broadcast restricted with setPackage("android")
                     // is never delivered to the module receiver (verified from a
@@ -633,9 +638,11 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                         )
                     )
-                    val shortcut = shortcutConstructor.newInstance(
-                        action, activity, itemInfo, originalView
-                    )
+                    val shortcut = if (shortcutConstructor.parameterCount == 4) {
+                        shortcutConstructor.newInstance(action, activity, itemInfo, originalView)
+                    } else {
+                        shortcutConstructor.newInstance(action, activity, itemInfo)
+                    }
                     shortcuts.add(shortcut)
                 }.onFailure { error ->
                     if (!recentHookErrorLogged) {

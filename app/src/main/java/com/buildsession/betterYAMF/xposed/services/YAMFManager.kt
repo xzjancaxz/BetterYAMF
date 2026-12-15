@@ -99,6 +99,9 @@ object YAMFManager : IYAMFManager.Stub() {
     val smoothFreeformTasks = ConcurrentHashMap.newKeySet<Int>()
     val smoothFreeformBounds = ConcurrentHashMap<Int, android.graphics.Rect>()
     val pendingSmoothFreeformApps = ConcurrentHashMap.newKeySet<ComponentName>()
+    // Tasks whose moveTaskToFront() event (still reporting FULLSCREEN) can
+    // arrive after switchToSmoothFreeform() started; ignore that stale event.
+    private val smoothConvertingTasks = ConcurrentHashMap.newKeySet<Int>()
     lateinit var config: Config
     val configFile = File("/data/system/BetterYAMF.json")
     @Volatile
@@ -152,6 +155,7 @@ object YAMFManager : IYAMFManager.Stub() {
                                 }.getOrDefault(-1)
                             }
                             if (windowingMode == WINDOWING_MODE_FREEFORM) {
+                                smoothConvertingTasks.remove(taskInfo.taskId)
                                 val topActivity = taskInfo.topActivity
                                 if (topActivity != null && pendingSmoothFreeformApps.contains(topActivity)) {
                                     smoothFreeformTasks.add(taskInfo.taskId)
@@ -160,7 +164,14 @@ object YAMFManager : IYAMFManager.Stub() {
                                     switchToSmoothFreeform(taskInfo.taskId)
                                 }
                             } else if (windowingMode == WINDOWING_MODE_FULLSCREEN) {
-                                if (smoothFreeformTasks.remove(taskInfo.taskId)) {
+                                // A pending smooth launch that ended fullscreen
+                                // will never become freeform; drop it so it cannot
+                                // affect a later launch of the same component.
+                                taskInfo.topActivity?.let { pendingSmoothFreeformApps.remove(it) }
+                                if (smoothConvertingTasks.remove(taskInfo.taskId)) {
+                                    // Stale event emitted by moveTaskToFront()
+                                    // before the freeform WCT was applied.
+                                } else if (smoothFreeformTasks.remove(taskInfo.taskId)) {
                                     smoothFreeformBounds.remove(taskInfo.taskId)
                                     activeWindows.values.toList().forEach { window ->
                                         if (window.currentTaskId == taskInfo.taskId) {
@@ -189,6 +200,7 @@ object YAMFManager : IYAMFManager.Stub() {
                         } ?: -1
                         smoothFreeformTasks.remove(taskId)
                         smoothFreeformBounds.remove(taskId)
+                        smoothConvertingTasks.remove(taskId)
                         // 过滤：只有当被移除的任务 ID 确实属于某个小窗时才触发销
                         activeWindows.values.toList().forEach { window ->
                             if (window.currentTaskId == taskId ||
@@ -384,7 +396,7 @@ object YAMFManager : IYAMFManager.Stub() {
             
             if (isSmooth) {
                 fun startFreshSmooth() {
-                    val targetComponent = startCmd?.componentName ?: return
+                    val targetComponent = resolvedCmd?.componentName ?: return
                     pendingSmoothFreeformApps.add(targetComponent)
                     // Start new activity in freeform
                     val options = android.app.ActivityOptions.makeBasic()
@@ -400,7 +412,7 @@ object YAMFManager : IYAMFManager.Stub() {
                     val userHandle = XposedHelpers.callStaticMethod(
                         android.os.UserHandle::class.java,
                         "of",
-                        startCmd?.userId ?: 0
+                        resolvedCmd?.userId ?: 0
                     )
 
                     XposedHelpers.callMethod(
@@ -415,13 +427,14 @@ object YAMFManager : IYAMFManager.Stub() {
                 // fresh freeform activity; Move Task / Hybrid move the existing
                 // task when known (Hybrid falls back to a fresh activity).
                 val startFresh = config.windowfy == 1 || taskId <= 0
-                if (!startFresh && startCmd?.componentName != null) {
+                val hasComponent = resolvedCmd?.componentName != null
+                if (!startFresh && hasComponent) {
                     if (switchToSmoothFreeform(taskId)) {
                         window.currentTaskId = taskId
                     } else if (config.windowfy == 2) {
                         startFreshSmooth()
                     }
-                } else if (startFresh && startCmd?.componentName != null) {
+                } else if (startFresh && hasComponent) {
                     startFreshSmooth()
                 } else if (taskId > 0) {
                     if (switchToSmoothFreeform(taskId)) window.currentTaskId = taskId
@@ -458,7 +471,10 @@ object YAMFManager : IYAMFManager.Stub() {
         // in the recents carousel, the WCT alone cannot make it render: the
         // activity has nothing to draw. moveTaskToFront forces the system to
         // bring the task out of the stopped/paused state so the freeform switch
-        // has a live surface to work with.
+        // has a live surface to work with. Its queued onTaskMovedToFront event
+        // still reports FULLSCREEN, so ignore one fullscreen event while the
+        // conversion is in flight.
+        smoothConvertingTasks.add(taskId)
         runCatching {
             Instances.activityManager.moveTaskToFront(taskId, 0)
         }
@@ -493,8 +509,14 @@ object YAMFManager : IYAMFManager.Stub() {
             true
         }.getOrElse {
             smoothFreeformTasks.remove(taskId)
+            smoothConvertingTasks.remove(taskId)
             log(TAG, "switchToSmoothFreeform failed", it)
             false
+        }.also {
+            // Safety net: never keep ignoring real fullscreen events forever.
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                smoothConvertingTasks.remove(taskId)
+            }, 3000L)
         }
     }
 

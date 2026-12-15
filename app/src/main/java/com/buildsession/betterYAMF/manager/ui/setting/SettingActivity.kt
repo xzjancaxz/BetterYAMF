@@ -90,6 +90,7 @@ class SettingActivity : AppCompatActivity() {
                     }
                     .setPositiveButton(android.R.string.ok) { _, _ ->
                         val newFlags = checks.foldIndexed(0) { i, f, b -> if (b) f or (1 shl i) else f }
+                        config.flags = newFlags
                         btnFlags.text = newFlags.toString()
                         ConfigStore.update { it.flags = newFlags }
                     }

@@ -1126,32 +1126,40 @@ class AppWindow(
             )
             val listener = java.lang.reflect.Proxy.newProxyInstance(
                 listenerClass.classLoader, arrayOf(listenerClass)
-            ) { _, method, args ->
-                if (method?.name == "onComputeInternalInsets" && args != null && args.isNotEmpty()) {
-                    runCatching {
-                        val info = args[0]
-                        val region = android.graphics.Region()
-                        if (isCollapsed || isMini ||
-                            binding.clSuperLayout.visibility == View.VISIBLE
-                        ) {
-                            val w = binding.root.width
-                            val h = binding.root.height
-                            if (w > 0 && h > 0) {
-                                region.union(android.graphics.Rect(0, 0, w, h))
+            ) { proxyObj, method, args ->
+                when (method?.name) {
+                    "onComputeInternalInsets" -> {
+                        if (args != null && args.isNotEmpty()) {
+                            runCatching {
+                                val info = args[0]
+                                val region = android.graphics.Region()
+                                if (isCollapsed || isMini ||
+                                    binding.clSuperLayout.visibility == View.VISIBLE
+                                ) {
+                                    val w = binding.root.width
+                                    val h = binding.root.height
+                                    if (w > 0 && h > 0) {
+                                        region.union(android.graphics.Rect(0, 0, w, h))
+                                    }
+                                } else {
+                                    addTouchableRect(region, binding.ibSuper)
+                                    addTouchableRect(region, binding.rlBarControllerBottom)
+                                    addTouchableRect(region, binding.ibLeftResize)
+                                    addTouchableRect(region, binding.ibRightResize)
+                                }
+                                XposedHelpers.callMethod(info, "setTouchableInsets", 3)
+                                (XposedHelpers.getObjectField(
+                                    info, "touchableRegion"
+                                ) as? android.graphics.Region)?.set(region)
                             }
-                        } else {
-                            addTouchableRect(region, binding.ibSuper)
-                            addTouchableRect(region, binding.rlBarControllerBottom)
-                            addTouchableRect(region, binding.ibLeftResize)
-                            addTouchableRect(region, binding.ibRightResize)
                         }
-                        XposedHelpers.callMethod(info, "setTouchableInsets", 3)
-                        (XposedHelpers.getObjectField(
-                            info, "touchableRegion"
-                        ) as? android.graphics.Region)?.set(region)
+                        null
                     }
+                    "hashCode" -> System.identityHashCode(proxyObj)
+                    "equals" -> proxyObj === args?.getOrNull(0)
+                    "toString" -> "BetterYAMFSmoothTouchRegion"
+                    else -> null
                 }
-                null
             }
             XposedHelpers.callMethod(vto, "addOnComputeInternalInsetsListener", listener)
             smoothTouchListener = listener
