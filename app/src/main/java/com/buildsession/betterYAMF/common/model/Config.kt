@@ -2,7 +2,7 @@ package com.buildsession.betterYAMF.common.model
 
 data class Config(
     var schemaVersion: Int = 2,
-    var reduceDPI: Int = 50,
+    var reduceDPI: Int = 120,
     /*
      * VIRTUAL_DISPLAY_FLAG_PUBLIC                          1 << 0
      * VIRTUAL_DISPLAY_FLAG_SECURE                          1 << 2
@@ -11,13 +11,13 @@ data class Config(
      * VIRTUAL_DISPLAY_FLAG_TRUSTED                         1 << 10
      */
     var flags: Int = 1669,
-    var coloredController: Boolean = false,
+    var coloredController: Boolean = true,
     /*
      * 0: move task only
      * 1: start activity only
      * 2: move task, failback to start activity
     */
-    var windowfy: Int = 0,
+    var windowfy: Int = 2,
     /*
      * 0: SurfaceView (lower latency, recommended)
      * 1: TextureView (compatibility fallback)
@@ -29,33 +29,33 @@ data class Config(
     */
     var windowMode: Int = 0,
     var showImeInWindow: Boolean = false,
-    var defaultWindowWidth: Int = 280,
-    var defaultWindowHeight: Int = 380,
+    var defaultWindowWidth: Int = 320,
+    var defaultWindowHeight: Int = 420,
     var hookLauncher: HookLauncher = HookLauncher(),
     /* Sidebar side: the bar only lives against an edge, never mid screen. */
     var sidebarOnRight: Boolean = true,
-    var portraitY: Int = 0,
-    var landscapeY: Int = 0,
+    var portraitY: Int = 462,
+    var landscapeY: Int = 81,
     var favApps: MutableList<FavApps> = mutableListOf(),
-    var launchSideBarAtBoot: Boolean = false,
+    var launchSideBarAtBoot: Boolean = true,
     var enableSidebar: Boolean = true,
-    var sidebarTransparency: Int = 80,
+    var sidebarTransparency: Int = 40,
     /* Width of the sidebar bar, in dp. */
-    var sidebarWidth: Int = 4,
-    var windowRoundedCorner: Int = 20,
+    var sidebarWidth: Int = 6,
+    var windowRoundedCorner: Int = 10,
     /* Target corner for the freeform gesture: 0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left. */
-    var dropCorner: Int = 0,
+    var dropCorner: Int = 2,
     /* Gesture tuning, in percent. How far up before the corner gesture arms,
        and how much sideways compared to that climb. */
-    var gestureUpPercent: Int = 20,
-    var gestureSidePercent: Int = 35,
+    var gestureUpPercent: Int = 15,
+    var gestureSidePercent: Int = 30,
     var animationSpeed: Float = 5100f,
-    var forcePreventRelaunch: Boolean = false
+    var forcePreventRelaunch: Boolean = true
 ) {
     data class HookLauncher(
         var hookRecents: Boolean = true,
-        var hookTaskbar: Boolean = true,
-        var hookPopup: Boolean = true,
+        var hookTaskbar: Boolean = false,
+        var hookPopup: Boolean = false,
         var hookTransientTaskbar: Boolean = false,
     )
 }

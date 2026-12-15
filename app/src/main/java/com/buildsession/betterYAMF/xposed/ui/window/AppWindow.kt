@@ -124,7 +124,7 @@ class AppWindow(
         private const val HOSTED_TASK_GRACE_MS = 5000L
         /** Dim grey for the pin button while the window is free to move. */
         private val PIN_OFF_COLOR = Color.rgb(138, 138, 138)
-        private const val MIN_WINDOW_OPACITY = 0.2f
+        private const val MIN_WINDOW_OPACITY = 0.05f
     }
 
     lateinit var binding: WindowAppBinding
@@ -516,7 +516,7 @@ class AppWindow(
         binding.ibBarBack.setOnClickListener { sendBackKeyToHostedWindow() }
         binding.ibBarCapture.setOnClickListener { captureHostedWindow() }
         binding.opacitySlider.addOnChangeListener { _, value, fromUser ->
-            if (fromUser) applyWindowOpacity(value)
+            if (fromUser) applyWindowOpacity(value / 100f)
         }
         updatePinState()
 
@@ -988,7 +988,9 @@ class AppWindow(
         binding.ibLeftResize.isEnabled = !isPinned
         binding.ibRightResize.isEnabled = !isPinned
         if (isPinned) {
-            val value = opacitySliderValue.coerceIn(0f, 1f)
+            val value = (Math.round(
+                opacitySliderValue.coerceIn(MIN_WINDOW_OPACITY, 1f) * 100f / 5f
+            ) * 5f).coerceIn(5f, 100f)
             if (binding.opacitySlider.value != value) binding.opacitySlider.value = value
         }
     }
@@ -1014,8 +1016,8 @@ class AppWindow(
 
     private fun applyWindowOpacity(sliderValue: Float) {
         if (isDestroyed || !::binding.isInitialized) return
-        opacitySliderValue = sliderValue.coerceIn(0f, 1f)
-        windowOpacity = MIN_WINDOW_OPACITY + opacitySliderValue * (1f - MIN_WINDOW_OPACITY)
+        opacitySliderValue = sliderValue.coerceIn(MIN_WINDOW_OPACITY, 1f)
+        windowOpacity = opacitySliderValue
         val params = binding.root.layoutParams as? WindowManager.LayoutParams ?: return
         params.alpha = windowOpacity
         runCatching { Instances.windowManager.updateViewLayout(binding.root, params) }

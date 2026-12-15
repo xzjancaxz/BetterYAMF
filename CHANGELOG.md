@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.5.2
+
+Floating-window polish release: new bottom controls, navigation fixes, native
+Smooth Freeform and updated defaults.
+
+### Window controls
+- Added a dark bottom bar matching the header with a Back button on the left and
+  a Capture window button on the right. Capture saves only the hosted app's
+  content to `Pictures/YAMF/YAMF_<timestamp>.png` (no YAMF chrome).
+- While pinned, the Back and Capture buttons disappear and the bar becomes a
+  compact opacity slider on the same 28dp dark bar. Opacity now goes from 5% to
+  100% in 5% steps.
+- Pinned windows now let touches in the content area pass through to the normal
+  screen behind while the hosted app keeps running. The overlay window and its
+  SurfaceView layer are marked as trusted overlays so Android 14 does not drop
+  the touches as untrusted occlusion.
+- The bottom bar follows the Colored Controller header colour.
+- The Back button navigates inside the hosted app only. When there is no more
+  in-app history it no longer closes the app: finishes that would empty the
+  hosted task are cancelled only for the floating window's synthetic Back.
+
+### Appearance and modes
+- Colored Controller no longer paints a white header for apps with a light or
+  white task background; those keep the default dark header with light icons.
+- Fixed the white wedges outside the rounded window corners.
+- Smooth Freeform now launches a native freeform window with its own system
+  controls instead of drawing the legacy YAMF overlay card. The old fullscreen
+  config spoofing and surface/input scaling hooks were removed.
+- Launch Method Move Task, Start Activity and Hybrid all render correctly;
+  TextureView reattaches its surface after unlock/restore.
+- Added the Transient Taskbar hook.
+- Removed the unused Force Show IME and Use App List options.
+- Fixed the Flags dialog and enabled `VIRTUAL_DISPLAY_FLAG_PUBLIC` by default
+  with a config schema v2 migration (flags 1669).
+- Fixed Force Prevent Window Relaunch leaving the resumed activity without a
+  visible window (black screen) after navigating back from a sub-activity.
+
+### Defaults
+- The shipped default configuration now matches the recommended daily setup:
+  Colored Controller on, Hybrid launch method, SurfaceView, Virtual Display
+  Legacy, Force Prevent Window Relaunch on, 320x420 default window, 120 DPI
+  reduction, 10dp rounded corners, bottom-right drop corner, gesture thresholds
+  15%/30%, sidebar on the right with width 6 and transparency 40, launch at boot
+  on, and the Recents hook on.
+
+
 ## 1.5.1
 
 ### Windows
