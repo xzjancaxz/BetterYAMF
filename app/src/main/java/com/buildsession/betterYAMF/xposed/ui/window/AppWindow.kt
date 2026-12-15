@@ -59,6 +59,7 @@ import com.github.kyuubiran.ezxhelper.utils.args
 import com.github.kyuubiran.ezxhelper.utils.getObject
 import com.github.kyuubiran.ezxhelper.utils.getObjectAs
 import com.github.kyuubiran.ezxhelper.utils.invokeMethod
+import de.robv.android.xposed.XposedHelpers
 import com.google.android.material.color.MaterialColors
 import com.buildsession.betterYAMF.common.getAttr
 import com.buildsession.betterYAMF.common.model.StartCmd
@@ -170,6 +171,9 @@ class AppWindow(
     private var isPinned = false
     private var windowOpacity = 1f
     private var opacitySliderValue = 1f
+    /** True while a corner resize handle is being dragged. */
+    private var isUserResizing = false
+    private var orientationReadErrorLogged = false
     /**
      * Resizing a window that hosts a virtual display forces the app to lay
      * itself out again, so doing it on every touch sample shakes. The drag only
@@ -876,6 +880,7 @@ class AppWindow(
         // closing are disabled and shown in dim grey.
         val headerButtons = listOf(
             binding.ibBarCollapse,
+            binding.ibBarRotate,
             binding.ibBarFullscreen,
             binding.ibBarClose
         )
@@ -1210,7 +1215,7 @@ class AppWindow(
                 delay(250L)
                 // isResize is true during normal operation and false only while
                 // closing/collapsing, so the follower must run when it is true.
-                if (isResize) runCatching { followHostedOrientation() }
+                if (isResize && !isUserResizing) runCatching { followHostedOrientation() }
             }
         }
     }
@@ -1228,13 +1233,38 @@ class AppWindow(
         }
     }
 
-    /** Current orientation requested by the hosted activity (0 portrait, 1 landscape). */
+    /**
+     * Orientation requested by the hosted top activity (0 portrait, 1 landscape),
+     * or null when the app has no fixed preference.
+     *
+     * RootTaskInfo.configuration is the task/display configuration: with the
+     * display rotation frozen it stays portrait even when a landscape activity is
+     * letterboxed inside it, so it cannot tell us what the app asked for. Read the
+     * ActivityRecord's requested configuration orientation instead.
+     */
     private fun hostedAppOrientation(): Int? {
         val task = findHostedTask() ?: return null
-        val configuration = runCatching {
-            task.getObject("configuration") as? Configuration
+        val requested = runCatching {
+            val ams = YAMFManager.activityManagerService
+            val wms = XposedHelpers.getObjectField(ams, "mWindowManager")
+            val root = XposedHelpers.getObjectField(wms, "mRoot")
+            val rootTask = XposedHelpers.callMethod(root, "getRootTask", task.taskId)
+                ?: return@runCatching null
+            val activity = XposedHelpers.callMethod(rootTask, "topRunningActivity")
+                ?: XposedHelpers.callMethod(rootTask, "getTopNonFinishingActivity")
+                ?: return@runCatching null
+            XposedHelpers.callMethod(
+                activity,
+                "getRequestedConfigurationOrientation",
+                false
+            ) as? Int
+        }.onFailure { error ->
+            if (!orientationReadErrorLogged) {
+                orientationReadErrorLogged = true
+                Log.w(TAG, "Unable to read requested orientation for task ${task.taskId}", error)
+            }
         }.getOrNull() ?: return null
-        return when (configuration.orientation) {
+        return when (requested) {
             Configuration.ORIENTATION_LANDSCAPE -> 1
             Configuration.ORIENTATION_PORTRAIT -> 0
             else -> null
@@ -1251,7 +1281,7 @@ class AppWindow(
     private fun followHostedOrientation() {
         if (isDestroyed || config.windowMode != 0 || !::virtualDisplay.isInitialized) return
         if (!ignoreOrientationApplied) return
-        if (isMini || isCollapsed) return
+        if (isMini || isCollapsed || isPinned || isUserResizing) return
         val appOrientation = hostedAppOrientation() ?: return
         val manual = manualOrientation
         if (manual != null) {
@@ -1270,6 +1300,7 @@ class AppWindow(
     /** Resizes the virtual display and the card to portrait (0) or landscape (1). */
     private fun applyOrientation(target: Int) {
         if (isDestroyed || config.windowMode != 0 || !::virtualDisplay.isInitialized) return
+        if (isPinned || isUserResizing) return
         if (target == orientation) return
         val currentRotation = runCatching { virtualDisplay.display.rotation }
             .getOrDefault(Surface.ROTATION_0)
@@ -1285,11 +1316,15 @@ class AppWindow(
             (surfaceView.layoutParams?.width?.takeIf { it > 0 } ?: fallbackW)
         val curH = if (lastSurfaceHeight > 0) lastSurfaceHeight else
             (surfaceView.layoutParams?.height?.takeIf { it > 0 } ?: fallbackH)
-        val portraitW = if (orientation == 1) curH else curW
-        val portraitH = if (orientation == 1) curW else curH
-        val targetW = if (target == 1) portraitH else portraitW
-        val targetH = if (target == 1) portraitW else portraitH
+        // Keep the user's current dimensions and only put the long side where
+        // the requested orientation needs it. Depending on the old `orientation`
+        // flag here broke after a free resize made the card's aspect differ.
+        val shortSide = min(curW, curH)
+        val longSide = if (curW > curH) curW else curH
+        val targetW = if (target == 1) longSide else shortSide
+        val targetH = if (target == 1) shortSide else longSide
         orientation = target
+        Log.i(TAG, "Auto orientation target=$target ${curW}x${curH} -> ${targetW}x${targetH}")
         // Ignore stale surface callbacks while the card relayouts.
         suppressResizeUntil = SystemClock.uptimeMillis() + 400L
         binding.vSizePreviewer.updateLayoutParams {
@@ -1327,7 +1362,7 @@ class AppWindow(
 
     /** Header button: force the card to the other orientation. */
     private fun manualRotate() {
-        if (isDestroyed || config.windowMode != 0 || isMini || isCollapsed) return
+        if (isDestroyed || config.windowMode != 0 || isMini || isCollapsed || isPinned) return
         if (!::virtualDisplay.isInitialized) return
         val target = if (orientation == 0) 1 else 0
         val appOrientation = hostedAppOrientation()
@@ -1919,6 +1954,7 @@ class AppWindow(
 
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
+                        isUserResizing = true
                         beginY = event.rawY
                         startWindowX = params.x
                         rightEdge = startWindowX + binding.root.width
@@ -1961,6 +1997,7 @@ class AppWindow(
                     }
 
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        isUserResizing = false
                         val left = event.rawX.toInt()
                             .coerceIn(0, (rightEdge - minWidth).coerceAtLeast(0))
                         val width = (startWindowX + beginContentWidth - left).coerceAtLeast(1)
@@ -2007,6 +2044,7 @@ class AppWindow(
                 if (isPinned) return false
                 when(event.action) {
                     MotionEvent.ACTION_DOWN -> {
+                        isUserResizing = true
                         beginX = event.rawX
                         beginY = event.rawY
                         // The preview hangs under the window root; anchor it
@@ -2041,6 +2079,7 @@ class AppWindow(
                         }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        isUserResizing = false
                         cancelResizeCommit()
                         binding.vSizePreviewer.post {
                             surfaceView.updateLayoutParams {
@@ -2128,6 +2167,9 @@ class AppWindow(
 
     inner class SurfaceOnTouchListener : View.OnTouchListener {
         override fun onTouch(v: View, event: MotionEvent): Boolean {
+            // Pinned window: swallow touches so the hosted app cannot be used
+            // by accident (and nothing leaks through to the app below).
+            if (isPinned) return true
             bindingLeftBackGesture.root.visibility = View.VISIBLE
             bindingRightBackGesture.root.visibility = View.VISIBLE
             forwardMotionEvent(event)
@@ -2138,6 +2180,7 @@ class AppWindow(
 
     inner class SurfaceOnGenericMotionListener : View.OnGenericMotionListener {
         override fun onGenericMotion(v: View, event: MotionEvent): Boolean {
+            if (isPinned) return true
             bindingLeftBackGesture.root.visibility = View.VISIBLE
             bindingRightBackGesture.root.visibility = View.VISIBLE
             forwardMotionEvent(event)
