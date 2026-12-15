@@ -108,6 +108,9 @@ class AppWindow(
         const val ACTION_RESET_ALL_WINDOW = "com.buildsession.betterYAMF.ui.window.action.ACTION_RESET_ALL_WINDOW"
         /** A cold app can take several seconds to create its task; never tear down the window before this. */
         private const val HOSTED_TASK_GRACE_MS = 5000L
+        /** Dim grey for the pin button while the window is free to move. */
+        private val PIN_OFF_COLOR = Color.rgb(138, 138, 138)
+        private const val MIN_WINDOW_OPACITY = 0.2f
     }
 
     lateinit var binding: WindowAppBinding
@@ -163,6 +166,10 @@ class AppWindow(
     private var manualAppOrientation = 0
     /** True when the window is closing because the app was sent to fullscreen. */
     private var preserveHostedTaskOnDestroy = false
+    /** Pinned windows cannot be moved; the bottom handle becomes an opacity slider. */
+    private var isPinned = false
+    private var windowOpacity = 1f
+    private var opacitySliderValue = 1f
     /**
      * Resizing a window that hosts a virtual display forces the app to lay
      * itself out again, so doing it on every touch sample shakes. The drag only
@@ -440,30 +447,6 @@ class AppWindow(
             true
         }
 
-        binding.cvBarClickMask.setOnClickListener {
-            val clickTime = System.currentTimeMillis()
-            if (clickTime - lastClickTime < DOUBLE_CLICK_TIME_DELTA) {
-                isResize = false
-
-                binding.cvappIcon.visibility = View.INVISIBLE
-                animateAlpha(binding.rlBarControllerBottom, 1f, 0f) {
-                    binding.rlBarControllerBottom.visibility = View.GONE
-                }
-
-                animateScaleThenResize(
-                    binding.cvParent,
-                    1F, 1F,
-                    0F, 0F,
-                    0.5F, 0.5F,
-                    0, 0,
-                    context
-                ) {
-                    onDestroy()
-                }
-            }
-            lastClickTime = clickTime
-        }
-
         binding.cvBarSideClickMask.setOnClickListener {
             val clickTime = System.currentTimeMillis()
             if (clickTime - lastClickTime < DOUBLE_CLICK_TIME_DELTA) {
@@ -488,119 +471,25 @@ class AppWindow(
             lastClickTime = clickTime
         }
 
-        binding.ibSuper.setOnTouchListener { _, event ->
+        // The header no longer moves the window; the bottom handle is the only
+        // drag handle, and it turns into the opacity slider while pinned.
+        binding.cvBarClickMask.setOnTouchListener { _, event ->
+            if (isPinned) return@setOnTouchListener false
             moveGestureDetector.onTouchEvent(event)
             moveToTopIfNeed(event)
-
             finishMoveGesture(event)
-            false
+            true
         }
+        binding.ibBarPin.setOnClickListener { setPinned(!isPinned) }
+        binding.opacitySlider.addOnChangeListener { _, value, fromUser ->
+            if (fromUser) applyWindowOpacity(value)
+        }
+        updatePinState()
 
-        // The dots are a drag handle only. The four window actions live in the
-        // header now, so there is nothing to expand here.
         binding.ibBarCollapse.setOnClickListener { binding.ibCollapse.performClick() }
         binding.ibBarRotate.setOnClickListener { manualRotate() }
         binding.ibBarFullscreen.setOnClickListener { binding.ibFullscreen.performClick() }
         binding.ibBarClose.setOnClickListener { binding.ibClose.performClick() }
-
-        binding.cvBarClickMask.setOnTouchListener(object : View.OnTouchListener {
-             private var startRawY = 0f
-             private val threshold = 80.dpToPx()
-             private var isSwiping = false
-
-            override fun onTouch(v: View, event: MotionEvent): Boolean {
-                moveToTopIfNeed(event)
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        startRawY = event.rawY
-                        isSwiping = true
-                        return true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (!isSwiping) return false
-                        val diffY = event.rawY - startRawY
-                        
-                        if (diffY < 0) { // Swipe up - Shrink and fade
-                            val progress = (-diffY / threshold).coerceIn(0f, 1f)
-                            val scale = 1f - (progress * 0.3f) // Scale down to 70%
-                            val alpha = 1f - progress
-                            binding.cvParent.scaleX = scale
-                            binding.cvParent.scaleY = scale
-                            binding.cvParent.alpha = alpha
-                            
-                            binding.viewFullScreenMask.visibility = View.GONE
-                            binding.tvFullScreenPrompt.visibility = View.GONE
-                        } else { // Swipe down - Enlarge and show full screen mask
-                            val progress = (diffY / threshold).coerceIn(0f, 1f)
-                            val scale = 1f + (progress * 0.2f) // Scale up to 120%
-                            binding.cvParent.scaleX = scale
-                            binding.cvParent.scaleY = scale
-                            binding.cvParent.alpha = 1f
-                            
-                            if (diffY > threshold) {
-                                binding.viewFullScreenMask.visibility = View.VISIBLE
-                                binding.tvFullScreenPrompt.visibility = View.VISIBLE
-                            } else {
-                                binding.viewFullScreenMask.visibility = View.GONE
-                                binding.tvFullScreenPrompt.visibility = View.GONE
-                            }
-                        }
-                        return true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (!isSwiping) return false
-                        val diffY = event.rawY - startRawY
-                        
-                        if (diffY < -threshold) { // Swipe up past threshold - Close
-                            animateScaleThenResize(
-                                binding.cvParent,
-                                binding.cvParent.scaleX, binding.cvParent.scaleY,
-                                0f, 0f,
-                                0.5f, 0.5f,
-                                0, 0,
-                                context
-                            ) {
-                                onDestroy()
-                            }
-                        } else if (diffY > threshold) { // Swipe down past threshold - Full Screen
-                            val topTask = getTopRootTask()
-                            if (topTask == null) {
-                                // The display/task disappeared before the release:
-                                // restore the window instead of swallowing the gesture.
-                                resetWindow()
-                            } else {
-                                preserveHostedTaskOnDestroy = true
-                                runCatching {
-                                    Instances.activityTaskManager.moveRootTaskToDisplay(topTask.taskId, 0)
-                                    Instances.activityManager.moveTaskToFront(topTask.taskId, 0)
-                                }.onSuccess {
-                                    onDestroy()
-                                }.onFailure {
-                                    preserveHostedTaskOnDestroy = false
-                                    resetWindow()
-                                }
-                            }
-                        } else {
-                            resetWindow()
-                        }
-                        isSwiping = false
-                        return true
-                    }
-                }
-                return false
-            }
-
-            private fun resetWindow() {
-                binding.cvParent.animate()
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .alpha(1f)
-                    .setDuration(200)
-                    .start()
-                binding.viewFullScreenMask.visibility = View.GONE
-                binding.tvFullScreenPrompt.visibility = View.GONE
-            }
-        })
 
         binding.cvBarSideClickMask.setOnTouchListener(object : View.OnTouchListener {
              private var startRawY = 0f
@@ -833,9 +722,7 @@ class AppWindow(
             // ourselves by resizing the display. Letting WMS rotate the virtual
             // display makes SurfaceFlinger rotate the whole frame into the base
             // surface, which is what left landscape apps sideways.
-            ignoreOrientationApplied = runCatching {
-                Instances.iWindowManager.setIgnoreOrientationRequest(displayId, true)
-            }.onFailure { Log.w(TAG, "setIgnoreOrientationRequest unavailable", it) }.isSuccess
+            requestIgnoreOrientation()
             startOrientationFollower()
             binding.root.post(::attachRenderingSurfaceIfReady)
             // Optional: this ROM does not publish the display_roll service, and the
@@ -972,6 +859,38 @@ class AppWindow(
         val show = !isMini && !isCollapsed
         binding.rlBarControllerBottom.visibility = if (show) View.VISIBLE else View.GONE
         binding.rlBarControllerSide.visibility = View.GONE
+        if (show) updatePinState()
+    }
+
+    /** Applies the pin look/behaviour: handle when free, opacity slider when fixed. */
+    private fun updatePinState() {
+        if (!::binding.isInitialized) return
+        binding.ibBarPin.imageTintList =
+            ColorStateList.valueOf(if (isPinned) Color.WHITE else PIN_OFF_COLOR)
+        binding.ibBarPin.isSelected = isPinned
+        binding.ibBarPin.contentDescription = if (isPinned) "Unpin" else "Pin"
+        binding.cvBar.visibility = if (isPinned) View.GONE else View.VISIBLE
+        binding.cvBarClickMask.visibility = if (isPinned) View.GONE else View.VISIBLE
+        binding.opacitySlider.visibility = if (isPinned) View.VISIBLE else View.GONE
+        if (isPinned) {
+            val value = opacitySliderValue.coerceIn(0f, 1f)
+            if (binding.opacitySlider.value != value) binding.opacitySlider.value = value
+        }
+    }
+
+    private fun setPinned(pinned: Boolean) {
+        if (isDestroyed || !::binding.isInitialized) return
+        isPinned = pinned
+        updatePinState()
+    }
+
+    private fun applyWindowOpacity(sliderValue: Float) {
+        if (isDestroyed || !::binding.isInitialized) return
+        opacitySliderValue = sliderValue.coerceIn(0f, 1f)
+        windowOpacity = MIN_WINDOW_OPACITY + opacitySliderValue * (1f - MIN_WINDOW_OPACITY)
+        val params = binding.root.layoutParams as? WindowManager.LayoutParams ?: return
+        params.alpha = windowOpacity
+        runCatching { Instances.windowManager.updateViewLayout(binding.root, params) }
     }
 
     fun onDestroy() {
@@ -998,9 +917,11 @@ class AppWindow(
             // display, so the app reappeared fullscreen behind the card. Remove
             // the hosted task explicitly, unless it was just sent to fullscreen
             // on purpose (fullscreen button / swipe down).
+            var closingTaskId = 0
             if (!preserveHostedTaskOnDestroy) {
                 val hostedTaskId = findHostedTask()?.taskId ?: 0
                 if (hostedTaskId > 0) {
+                    closingTaskId = hostedTaskId
                     runCatching {
                         Instances.activityTaskManager.invokeMethod(
                             "removeTask",
@@ -1011,10 +932,15 @@ class AppWindow(
                     }.onFailure { Log.w(TAG, "Unable to close hosted task $hostedTaskId", it) }
                 }
             }
-            textureSurface?.release()
-            textureSurface = null
-            releaseBootstrapSurface()
-            runCatching { virtualDisplay.release() }
+            if (closingTaskId > 0) {
+                // Keep the virtual display alive until the task has really been
+                // removed. Releasing it while the close transition is still
+                // running reparents the task to the main display for a few
+                // frames, which showed the app flashing at the top-left corner.
+                releaseVirtualDisplayAfterTaskGone(closingTaskId)
+            } else {
+                releaseVirtualDisplayNow()
+            }
         } else {
             // In smooth mode, if the task is still alive, we should move it back to full screen or close it
             // For now, let's just stop tracking it
@@ -1035,6 +961,29 @@ class AppWindow(
                 cornerDropZoneView = null
             }
         }
+    }
+
+    private fun releaseVirtualDisplayNow() {
+        textureSurface?.release()
+        textureSurface = null
+        releaseBootstrapSurface()
+        runCatching { virtualDisplay.release() }
+    }
+
+    private fun releaseVirtualDisplayAfterTaskGone(taskId: Int) {
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val deadline = SystemClock.uptimeMillis() + 2000L
+        fun taskStillExists(): Boolean = runCatching {
+            Instances.activityTaskManager.getAllRootTaskInfos().any { it.taskId == taskId }
+        }.getOrDefault(false)
+        fun check() {
+            if (!taskStillExists() || SystemClock.uptimeMillis() >= deadline) {
+                releaseVirtualDisplayNow()
+            } else {
+                handler.postDelayed({ check() }, 40L)
+            }
+        }
+        handler.postDelayed({ check() }, 40L)
     }
 
     private fun getTopRootTask(): ActivityTaskManager.RootTaskInfo? {
@@ -1229,11 +1178,38 @@ class AppWindow(
     private fun startOrientationFollower() {
         if (orientationFollowerStarted || config.windowMode != 0) return
         orientationFollowerStarted = true
+        // WMS creates the DisplayContent for a new virtual display a few frames
+        // after createVirtualDisplay() returns. The first call then hit
+        // "setIgnoreOrientationRequest() for a missing display" and was silently
+        // dropped, leaving the virtual display free to rotate itself (which left
+        // the content sideways). The call is idempotent, so retry it briefly.
+        mainScope.launch {
+            repeat(16) {
+                if (isDestroyed) return@launch
+                requestIgnoreOrientation()
+                delay(80L)
+            }
+        }
         mainScope.launch {
             while (!isDestroyed) {
                 delay(250L)
-                if (!isResize) runCatching { followHostedOrientation() }
+                // isResize is true during normal operation and false only while
+                // closing/collapsing, so the follower must run when it is true.
+                if (isResize) runCatching { followHostedOrientation() }
             }
+        }
+    }
+
+    /** Freezes the rotation of the virtual display; safe to call repeatedly. */
+    private fun requestIgnoreOrientation() {
+        if (config.windowMode != 0 || displayId <= 0) return
+        runCatching {
+            Instances.iWindowManager.setIgnoreOrientationRequest(displayId, true)
+        }.onSuccess {
+            ignoreOrientationApplied = true
+        }.onFailure {
+            ignoreOrientationApplied = false
+            Log.w(TAG, "setIgnoreOrientationRequest unavailable", it)
         }
     }
 
@@ -1259,6 +1235,7 @@ class AppWindow(
      */
     private fun followHostedOrientation() {
         if (isDestroyed || config.windowMode != 0 || !::virtualDisplay.isInitialized) return
+        if (!ignoreOrientationApplied) return
         if (isMini || isCollapsed) return
         val appOrientation = hostedAppOrientation() ?: return
         val manual = manualOrientation
@@ -1279,6 +1256,14 @@ class AppWindow(
     private fun applyOrientation(target: Int) {
         if (isDestroyed || config.windowMode != 0 || !::virtualDisplay.isInitialized) return
         if (target == orientation) return
+        val currentRotation = runCatching { virtualDisplay.display.rotation }
+            .getOrDefault(Surface.ROTATION_0)
+        if (currentRotation != Surface.ROTATION_0) {
+            // The freeze has not been applied yet; ask again and wait for the
+            // display to settle before changing its base size.
+            requestIgnoreOrientation()
+            return
+        }
         val fallbackW = config.defaultWindowWidth.dpToPx().toInt()
         val fallbackH = config.defaultWindowHeight.dpToPx().toInt()
         val curW = if (lastSurfaceWidth > 0) lastSurfaceWidth else
@@ -1309,6 +1294,12 @@ class AppWindow(
         }
         updateBarControllerVisibility()
         keepInScreenShortly()
+        binding.root.post {
+            if (!isDestroyed) {
+                originalWidth = binding.cvBackground.width
+                originalHeight = binding.cvBackground.height
+            }
+        }
     }
 
     private fun keepInScreenShortly() {
@@ -1350,7 +1341,12 @@ class AppWindow(
         // orientation is handled by followHostedOrientation(). A rotation event
         // here only means a ROM without setIgnoreOrientationRequest rotated the
         // display itself; the old fallback still swaps the card dimensions.
-        if (ignoreOrientationApplied) return
+        if (ignoreOrientationApplied) {
+            // The display should never rotate; if it did (e.g. the setting was
+            // reset), re-apply the freeze before doing anything else.
+            if (rotation != Surface.ROTATION_0) requestIgnoreOrientation()
+            return
+        }
         val isLandscape = rotation == 1 || rotation == 3
         val newOrientation = if (isLandscape) 1 else 0
         // Give the hosted app time to settle after its own rotation instead of
@@ -2140,6 +2136,7 @@ class AppWindow(
     fun onDeviceUnlocked() {
         runCatching {
             if (isDestroyed || !::virtualDisplay.isInitialized) return@runCatching
+            requestIgnoreOrientation()
             val holder = (surfaceView as? SurfaceView)?.holder
             if (holder != null && holder.surface.isValid) {
                 virtualDisplay.surface = holder.surface
@@ -2167,6 +2164,12 @@ class AppWindow(
             binding.root.requestLayout()
             binding.root.invalidate()
             keepInScreen(animate = false)
+            binding.root.postDelayed({
+                if (!isDestroyed) {
+                    runCatching { followHostedOrientation() }
+                    requestIgnoreOrientation()
+                }
+            }, 500L)
         }.onFailure { Log.w(TAG, "Unable to restore the window after unlocking", it) }
     }
 
@@ -2263,6 +2266,7 @@ class AppWindow(
             distanceY: Float
         ): Boolean {
             e1 ?: return false
+            if (isPinned) return false
             if (isDestroyed || !binding.root.isAttachedToWindow) return false
             val params = binding.root.layoutParams as? WindowManager.LayoutParams ?: return false
             params.x = (startX + (e2.rawX - e1.rawX)).toInt()
@@ -2286,6 +2290,7 @@ class AppWindow(
             velocityY: Float
         ): Boolean {
             e1 ?: return false
+            if (isPinned) return false
             if (e1.source == InputDevice.SOURCE_MOUSE) return false
             if (currentHighlightedCorner != -1) return false
             if (isDestroyed || !binding.root.isAttachedToWindow) return false

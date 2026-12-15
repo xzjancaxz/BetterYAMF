@@ -756,6 +756,41 @@ object YAMFManager : IYAMFManager.Stub() {
         }
     }
 
+    /**
+     * Waits for the HOME transition/rotation of the main display to finish before
+     * adding the floating card. Creating the overlay window during the display
+     * rotation transition left it faded out and wedged WMS for ~10 s (the injected
+     * HOME key targeting display 0 while the virtual display was focused made
+     * PhoneWindowManager call syncInputTransactions(true) mid-transition).
+     */
+    private fun createWindowWhenMainDisplaySettled(cmd: StartCmd) {
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val startedAt = SystemClock.uptimeMillis()
+        var lastRotation = -1
+        var stableTicks = 0
+        val tick = object : Runnable {
+            override fun run() {
+                val rotation = runCatching {
+                    Instances.displayManager.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                        ?.rotation ?: android.view.Surface.ROTATION_0
+                }.getOrDefault(android.view.Surface.ROTATION_0)
+                if (rotation == lastRotation) {
+                    stableTicks++
+                } else {
+                    lastRotation = rotation
+                    stableTicks = 0
+                }
+                val elapsed = SystemClock.uptimeMillis() - startedAt
+                if ((elapsed >= 450L && stableTicks >= 3) || elapsed >= 1100L) {
+                    createWindow(cmd)
+                } else {
+                    handler.postDelayed(this, 50L)
+                }
+            }
+        }
+        handler.postDelayed(tick, 450L)
+    }
+
     /** Presses home on the main display, which dismisses the open carousel. */
     fun pressHomeKeyPublic() {
         // Runs as a deferred post in system_server and injects input through a
@@ -831,19 +866,16 @@ object YAMFManager : IYAMFManager.Stub() {
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     createWindow(StartCmd(componentName, userId, taskId, false))
                 }, 800)
-            } else {
-                createWindow(StartCmd(componentName, userId, taskId, source == SOURCE_GESTURE))
-
+            } else if (source == SOURCE_GESTURE) {
                 // The launcher keeps its task carousel open on builds where the
                 // state classes are not reachable from the gesture hook. Going home
-                // the same way the recents hook does closes it reliably.
-                if (source == SOURCE_GESTURE) {
-                    // Shorter delay: the card is already on screen and the launcher
-                    // finishes its handoff on its own; waiting 300 ms left the
-                    // previous screen visible behind/around the card for a moment.
-                    android.os.Handler(android.os.Looper.getMainLooper())
-                        .postDelayed({ pressHomeKey() }, 100)
-                }
+                // first, while the main display still has focus, closes the carousel.
+                pressHomeKey()
+                createWindowWhenMainDisplaySettled(
+                    StartCmd(componentName, userId, taskId, true)
+                )
+            } else {
+                createWindow(StartCmd(componentName, userId, taskId, false))
             }
         }
 }

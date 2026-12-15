@@ -47,6 +47,26 @@
             android:layout_height="30dp"
             android:background="@android:color/transparent"
             app:strokeWidth="0dp" />
+
+        <!-- Shown instead of the handle when the window is pinned: the handle
+             becomes the opacity slider. -->
+        <com.google.android.material.slider.Slider
+            android:id="@+id/opacitySlider"
+            android:layout_width="160dp"
+            android:layout_height="32dp"
+            android:layout_centerHorizontal="true"
+            android:stepSize="0.05"
+            android:valueFrom="0.0"
+            android:valueTo="1.0"
+            android:visibility="gone"
+            app:haloColor="#33FFFFFF"
+            app:haloRadius="12dp"
+            app:labelBehavior="gone"
+            app:thumbColor="#FFFFFFFF"
+            app:thumbRadius="7dp"
+            app:trackColorActive="#FFFFFFFF"
+            app:trackColorInactive="#66FFFFFF"
+            app:trackHeight="4dp" />
     </RelativeLayout>
 
     <RelativeLayout
@@ -135,21 +155,31 @@
                 android:clipChildren="false"
                 android:clipToPadding="false">
 
-                <!-- The header keeps the full drag surface and gains the four
-                     window actions inline, two on each side of the dots. The
-                     dots no longer open the old expand panel. -->
-                <ImageButton
+                <!-- Header background/height only. The window is moved from
+                     the bottom handle; the centre holds the pin button. -->
+                <View
                     android:id="@+id/ibSuper"
                     android:layout_width="0dp"
                     android:layout_height="28dp"
                     android:background="@drawable/hyperos_window_header"
-                    android:backgroundTint="@null"
-                    app:backgroundTint="@null"
-                    android:padding="3dp"
-                    android:src="@drawable/three_dot_horiz"
+                    android:importantForAccessibility="no"
                     app:layout_constraintEnd_toEndOf="parent"
                     app:layout_constraintStart_toStartOf="parent"
                     app:layout_constraintTop_toTopOf="parent" />
+
+                <ImageButton
+                    android:id="@+id/ibBarPin"
+                    android:layout_width="30dp"
+                    android:layout_height="28dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Pin"
+                    android:padding="6dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_win_pin"
+                    app:layout_constraintBottom_toBottomOf="@+id/ibSuper"
+                    app:layout_constraintEnd_toEndOf="@+id/ibSuper"
+                    app:layout_constraintStart_toStartOf="@+id/ibSuper"
+                    app:layout_constraintTop_toTopOf="@+id/ibSuper" />
 
                 <ImageButton
                     android:id="@+id/ibBarCollapse"
