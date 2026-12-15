@@ -5,8 +5,8 @@ import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.ActivityTaskManager
 import android.app.ITaskStackListenerProxy
+import android.content.AttributionSource
 import android.content.BroadcastReceiver
-import android.content.ContentValues
 import android.content.Context
 import android.content.Context.DISPLAY_SERVICE
 import android.content.Intent
@@ -26,14 +26,13 @@ import android.graphics.SurfaceTexture
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
-import android.media.MediaScannerConnection
 import android.hardware.display.VirtualDisplay
 import android.os.Build
-import android.os.Environment
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SharedMemory
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.util.Log
 import android.util.TypedValue
 import android.view.Display
@@ -77,6 +76,7 @@ import com.buildsession.betterYAMF.common.runMain
 import com.buildsession.betterYAMF.databinding.LeftBackGestureOverlayBinding
 import com.buildsession.betterYAMF.databinding.RightBackGestureOverlayBinding
 import com.buildsession.betterYAMF.databinding.WindowAppBinding
+import com.buildsession.betterYAMF.xposed.services.UserService
 import com.buildsession.betterYAMF.xposed.services.YAMFManager
 import com.buildsession.betterYAMF.xposed.services.YAMFManager.config
 import com.buildsession.betterYAMF.xposed.utils.AppInfoCache
@@ -95,8 +95,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
-import java.io.FileOutputStream
+import rikka.hidden.compat.ActivityManagerApis
 import java.lang.reflect.Method
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -2600,68 +2599,38 @@ class AppWindow(
         val name = "YAMF_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
             .format(Date()) + ".png"
         var saved = false
-        // Preferred path: MediaStore insert (scoped storage friendly).
         runCatching {
-            val resolver = Instances.systemContext.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                put(
-                    MediaStore.Images.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_PICTURES + "/YAMF"
+            // system_server cannot write the public Pictures directory directly
+            // (SELinux media_rw_data_file denial) and MediaStore insert from
+            // system_server also fails to open the pending file, so pass the
+            // PNG bytes through the app's exported ServiceProvider (app process
+            // inserts it into MediaStore with its own identity).
+            val out = java.io.ByteArrayOutputStream()
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                throw IllegalStateException("PNG compress failed")
+            }
+            val bytes = out.toByteArray()
+            val shared = SharedMemory.create("yamf_capture", bytes.size)
+            try {
+                shared.mapReadWrite().put(bytes)
+                val extras = Bundle().apply {
+                    putParcelable("shared", shared)
+                    putString("name", name)
+                }
+                val provider = ActivityManagerApis.getContentProviderExternal(
+                    UserService.PROVIDER_AUTHORITY, 0, null, null
+                ) ?: throw IllegalStateException("Screenshot provider unavailable")
+                val attr = AttributionSource.Builder(1000)
+                    .setPackageName("android")
+                    .build()
+                val reply = provider.call(
+                    attr, UserService.PROVIDER_AUTHORITY, "save_screenshot", null, extras
                 )
-                put(MediaStore.Images.Media.IS_PENDING, 1)
+                saved = reply?.getBoolean("saved", false) == true
+            } finally {
+                runCatching { shared.close() }
             }
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            if (uri != null) {
-                resolver.openOutputStream(uri)?.use { out ->
-                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                        throw IllegalStateException("PNG compress failed")
-                    }
-                } ?: throw IllegalStateException("No output stream")
-                val done = ContentValues().apply {
-                    put(MediaStore.Images.Media.IS_PENDING, 0)
-                }
-                resolver.update(uri, done, null, null)
-                saved = true
-            }
-        }.onFailure { Log.w(TAG, "MediaStore screenshot save failed", it) }
-
-        if (!saved) {
-            val dirs = listOf(
-                File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                    "YAMF"
-                ),
-                File("/data/media/0/Pictures/YAMF")
-            )
-            for (dir in dirs) {
-                val ok = runCatching {
-                    if (!dir.exists() && !dir.mkdirs()) {
-                        throw IllegalStateException("Cannot create ${dir.absolutePath}")
-                    }
-                    val file = File(dir, name)
-                    FileOutputStream(file).use { out ->
-                        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                            throw IllegalStateException("PNG compress failed")
-                        }
-                    }
-                    MediaScannerConnection.scanFile(
-                        Instances.systemContext,
-                        arrayOf(file.absolutePath),
-                        arrayOf("image/png"),
-                        null
-                    )
-                    true
-                }.onFailure {
-                    Log.w(TAG, "Direct screenshot save failed in ${dir.absolutePath}", it)
-                }.getOrDefault(false)
-                if (ok) {
-                    saved = true
-                    break
-                }
-            }
-        }
+        }.onFailure { Log.w(TAG, "Screenshot save bridge failed", it) }
         bitmap.recycle()
         TipUtil.showToast(
             if (saved) "Captura guardada en Pictures/YAMF"

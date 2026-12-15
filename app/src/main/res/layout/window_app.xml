@@ -33,80 +33,6 @@
         app:layout_constraintEnd_toEndOf="@+id/cvParent"
         app:layout_constraintStart_toStartOf="@+id/cvParent" />
 
-    <RelativeLayout
-        android:id="@+id/rlBarControllerBottom"
-        android:layout_width="0dp"
-        android:layout_height="28dp"
-        android:background="#FF17181C"
-        android:gravity="center"
-        app:layout_constraintEnd_toEndOf="@+id/cvParent"
-        app:layout_constraintStart_toStartOf="@+id/cvParent"
-        app:layout_constraintTop_toBottomOf="@+id/cvParent">
-
-        <ImageButton
-            android:id="@+id/ibBarBack"
-            android:layout_width="40dp"
-            android:layout_height="match_parent"
-            android:layout_alignParentStart="true"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Back"
-            android:padding="8dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_win_back"
-            android:tint="#FFFFFFFF" />
-
-        <ImageButton
-            android:id="@+id/ibBarCapture"
-            android:layout_width="40dp"
-            android:layout_height="match_parent"
-            android:layout_alignParentEnd="true"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Capture window"
-            android:padding="8dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_win_capture"
-            android:tint="#FFFFFFFF" />
-
-        <com.google.android.material.card.MaterialCardView
-            android:id="@+id/cvBar"
-            android:layout_width="100dp"
-            android:layout_height="4dp"
-            android:layout_centerInParent="true"
-            android:backgroundTint="#ffffff"
-            app:cardElevation="4dp"
-            app:cardCornerRadius="2dp"
-            app:strokeWidth="0dp" />
-
-        <View
-            android:id="@+id/cvBarClickMask"
-            android:layout_width="120dp"
-            android:layout_height="match_parent"
-            android:layout_centerInParent="true"
-            android:background="@android:color/transparent"
-            app:strokeWidth="0dp" />
-
-        <!-- Shown instead of the handle/buttons when the window is pinned:
-             the bottom bar becomes a compact opacity slider. -->
-        <com.google.android.material.slider.Slider
-            android:id="@+id/opacitySlider"
-            android:layout_width="120dp"
-            android:layout_height="24dp"
-            android:layout_centerInParent="true"
-            android:stepSize="0.05"
-            android:valueFrom="0.0"
-            android:valueTo="1.0"
-            android:visibility="gone"
-            app:haloColor="#33FFFFFF"
-            app:haloRadius="8dp"
-            app:labelBehavior="gone"
-            app:thumbColor="#FFFFFFFF"
-            app:thumbHeight="16dp"
-            app:thumbRadius="3dp"
-            app:thumbWidth="4dp"
-            app:trackColorActive="#FFFFFFFF"
-            app:trackColorInactive="#66FFFFFF"
-            app:trackHeight="3dp" />
-    </RelativeLayout>
 
     <RelativeLayout
         android:id="@+id/rlBarControllerSide"
@@ -479,7 +405,7 @@
         android:contentDescription="@string/resize_desc"
         android:elevation="10dp"
         android:layout_marginStart="-10dp"
-        android:layout_marginBottom="-15dp"
+        android:layout_marginBottom="0dp"
         app:layout_constraintBottom_toTopOf="@+id/rlBarControllerBottom"
         app:layout_constraintStart_toStartOf="parent" />
 
@@ -491,7 +417,83 @@
         android:contentDescription="@string/resize_desc"
         android:elevation="10dp"
         android:layout_marginStart="-20dp"
-        android:layout_marginBottom="-15dp"
+        android:layout_marginBottom="0dp"
         app:layout_constraintBottom_toTopOf="@+id/rlBarControllerBottom"
         app:layout_constraintStart_toStartOf="@+id/rlBarControllerSide" />
+
+    <RelativeLayout
+        android:id="@+id/rlBarControllerBottom"
+        android:layout_width="0dp"
+        android:layout_height="28dp"
+        android:background="#FF17181C"
+        android:gravity="center"
+        app:layout_constraintEnd_toEndOf="@+id/cvParent"
+        app:layout_constraintStart_toStartOf="@+id/cvParent"
+        app:layout_constraintTop_toBottomOf="@+id/cvParent">
+
+        <ImageButton
+            android:id="@+id/ibBarBack"
+            android:layout_width="40dp"
+            android:layout_height="match_parent"
+            android:layout_alignParentStart="true"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Back"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_win_back"
+            android:tint="#FFFFFFFF" />
+
+        <ImageButton
+            android:id="@+id/ibBarCapture"
+            android:layout_width="40dp"
+            android:layout_height="match_parent"
+            android:layout_alignParentEnd="true"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Capture window"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_win_capture"
+            android:tint="#FFFFFFFF" />
+
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cvBar"
+            android:layout_width="100dp"
+            android:layout_height="4dp"
+            android:layout_centerInParent="true"
+            android:backgroundTint="#ffffff"
+            app:cardElevation="4dp"
+            app:cardCornerRadius="2dp"
+            app:strokeWidth="0dp" />
+
+        <View
+            android:id="@+id/cvBarClickMask"
+            android:layout_width="120dp"
+            android:layout_height="match_parent"
+            android:layout_centerInParent="true"
+            android:background="@android:color/transparent"
+            app:strokeWidth="0dp" />
+
+        <!-- Shown instead of the handle/buttons when the window is pinned:
+             the bottom bar becomes a compact opacity slider. -->
+        <com.google.android.material.slider.Slider
+            android:id="@+id/opacitySlider"
+            android:layout_width="120dp"
+            android:layout_height="24dp"
+            android:layout_centerInParent="true"
+            android:stepSize="0.05"
+            android:valueFrom="0.0"
+            android:valueTo="1.0"
+            android:visibility="gone"
+            app:haloColor="#33FFFFFF"
+            app:haloRadius="8dp"
+            app:labelBehavior="gone"
+            app:thumbColor="#FFFFFFFF"
+            app:thumbHeight="16dp"
+            app:thumbRadius="3dp"
+            app:thumbWidth="4dp"
+            app:trackColorActive="#FFFFFFFF"
+            app:trackColorInactive="#66FFFFFF"
+            app:trackHeight="3dp" />
+    </RelativeLayout>
+
 </androidx.constraintlayout.widget.ConstraintLayout>

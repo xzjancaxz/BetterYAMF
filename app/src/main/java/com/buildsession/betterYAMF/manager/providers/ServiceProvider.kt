@@ -4,6 +4,9 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.os.SharedMemory
+import android.provider.MediaStore
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
 
 class ServiceProvider: ContentProvider() {
@@ -32,8 +35,50 @@ class ServiceProvider: ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         if (callingPackage != "android" || extras == null) return null
+        if (method == "save_screenshot") {
+            val shared = extras.getParcelable<SharedMemory>("shared")
+            val name = extras.getString("name") ?: "YAMF.png"
+            if (shared == null) {
+                return Bundle().apply { putBoolean("saved", false) }
+            }
+            val saved = runCatching {
+                val size = shared.size
+                val bytes = ByteArray(size)
+                shared.mapReadOnly().get(bytes)
+                saveScreenshotBytes(name, bytes)
+            }.getOrElse { false }
+            runCatching { shared.close() }
+            return Bundle().apply { putBoolean("saved", saved) }
+        }
         val binder = extras.getBinder("binder") ?: return null
         YAMFManagerProxy.linkService(binder)
         return Bundle()
+    }
+
+    private fun saveScreenshotBytes(name: String, bytes: ByteArray): Boolean {
+        val resolver = context?.contentResolver ?: return false
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(
+                MediaStore.Images.Media.RELATIVE_PATH,
+                Environment.DIRECTORY_PICTURES + "/YAMF"
+            )
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return false
+        return try {
+            resolver.openOutputStream(uri)?.use { out -> out.write(bytes) }
+                ?: throw IllegalStateException("No output stream")
+            val done = ContentValues().apply {
+                put(MediaStore.Images.Media.IS_PENDING, 0)
+            }
+            resolver.update(uri, done, null, null)
+            true
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            false
+        }
     }
 }
