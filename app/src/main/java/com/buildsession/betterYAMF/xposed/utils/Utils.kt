@@ -75,7 +75,7 @@ fun startActivity(
                 component = componentName
                 `package` = component!!.packageName
                 // ACTION_VIEW made apps treat the launch as a deep link. Games with
-                // a singleTask landscape activity (Albion) simply closed a second
+                // a singleTask landscape activity simply closed a second
                 // later. This is the intent a launcher sends.
                 action = Intent.ACTION_MAIN
                 addCategory(Intent.CATEGORY_LAUNCHER)

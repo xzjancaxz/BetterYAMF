@@ -1,116 +1,119 @@
 # Changelog
 
+## 1.5.1
+
+### Windows
+- Removed the side bars and the four corner drop zones shown while dragging a
+  floating window. Dropping the card near an edge or corner no longer minimises
+  or collapses it; use the header buttons instead. (The launcher gesture corners
+  used to open apps in freeform are unchanged.)
+
 ## 1.5.0
 
-Tanda grande de ventanas flotantes: rotación automática, botón de fijar con
-control de opacidad y arreglos de cierre, desbloqueo y gesto.
+Big floating-window update: automatic rotation, a pin button with opacity
+control, and fixes for closing, unlocking and the gesture.
 
-### Ventanas
-- Rotación automática para apps horizontales (Albion y cualquier app que pida
-  horizontal): el display virtual congela su rotación y la ventana se adapta a
-  horizontal o vertical según la orientación que pide la actividad. El
-  contenido ya no se ve de lado y la tarjeta se ajusta al alto real.
-- Nuevo botón de giro manual en la cabecera, junto al de minimizar. En apps que
-  admiten ambas orientaciones funciona al instante; en apps bloqueadas conserva
-  el tamaño actual intercambiando el lado largo y el corto.
-- Fuera los tres puntos de la cabecera. En su lugar hay un botón de fijar:
-  gris cuando está libre y blanco cuando está fijado.
-- Con la app fijada no se puede mover ni redimensionar la ventana, no se
-  redimensiona sola al rotar, los botones de minimizar, girar, pantalla
-  completa y cerrar se ponen en gris y dejan de responder, y la ventana de la
-  app no recibe toques para evitar pulsaciones sin querer.
-- El asa inferior ya no cierra ni pone en pantalla completa la ventana: sin
-  fijar sirve solo para moverla y, al fijar, se convierte en un slider de
-  opacidad de la ventana (20 %–100 %). Al quitar el fijado la opacidad vuelve
-  sola al 100 %.
-- La X y el gesto de cerrar eliminan la tarea de la app: ya no reaparece a
-  pantalla completa ni parpadea un instante arriba a la izquierda.
-- Redimensionar con las asas ya no entra en bucle entre vertical y horizontal;
-  se conserva el tamaño elegido y la rotación automática no interfiere durante
-  el arrastre.
-- Arreglado el destello de otra pantalla al abrir desde el gesto: el display
-  virtual ya no arranca launcher/fondo de pantalla secundario y la tarjeta se
-  crea cuando la pantalla principal ha terminado su transición.
-- El gesto de apertura pulsa Inicio antes de crear la tarjeta, evitando el
-  bloqueo de transiciones de ~10 s que dejaba la ventana invisible.
-- Al desbloquear el teléfono las apps vuelven a dibujarse (relanzado con
-  CLEAR_TOP) y las apps lentas de arrancar tienen margen antes de cerrar la
-  ventana.
-- El display virtual pasa a ser público para que Play Games lo vea: Albion y
-  otros juegos dejan de crashear al abrirse en la ventana.
-- La tarjeta se mantiene dentro de la pantalla tras rotar o redimensionar una
-  app horizontal.
+### Windows
+- Automatic rotation for landscape apps: the virtual display keeps its rotation
+  frozen and the window adapts to landscape or portrait according to the
+  orientation requested by the activity. Content is no longer sideways and the
+  card matches the real height.
+- New manual rotate button in the header, next to the minimise button. In apps
+  that support both orientations it works immediately; in locked apps it keeps
+  the current size by swapping the long and short sides.
+- Removed the three dots from the header. They are replaced by a pin button:
+  grey when the window is free and white when it is pinned.
+- While pinned the window cannot be moved or resized, it does not resize itself
+  on rotation, the minimise, rotate, fullscreen and close buttons turn grey and
+  stop responding, and the hosted app does not receive touches to avoid
+  accidental taps.
+- The bottom handle no longer closes or fullscreens the window: while unpinned it
+  is only used to move it, and while pinned it becomes a window opacity slider
+  (20%–100%). Unpinning restores opacity to 100% automatically.
+- Closing with the X or the close gesture removes the app task: it no longer
+  reappears fullscreen or flashes for a moment in the top-left corner.
+- Resizing with the handles no longer loops between portrait and landscape; the
+  chosen size is kept and automatic rotation does not interfere during the drag.
+- Fixed the flash of another screen when opening from a gesture: the virtual
+  display no longer starts a secondary launcher/wallpaper, and the card is
+  created once the main display has finished its transition.
+- The gesture now presses Home before creating the card, avoiding the ~10 s
+  transition stall that left the window invisible.
+- After unlocking the phone apps draw again (relaunched with CLEAR_TOP) and slow
+  starting apps get more time before the window is closed.
+- The virtual display is now public so Play Games can see it: games that look up
+  their display through Google Play Services no longer crash when opened in a
+  window.
+- The card is kept on screen after rotating or resizing a landscape app.
 
 ### Sidebar
-- Sin cambios en esta versión.
+- No changes in this version.
 
 ## 1.4.0
 
-Tanda centrada en las ventanas flotantes y en el menú lateral: lo que más se
-notaba en el uso diario.
+Release focused on floating windows and the sidebar menu: the areas that were
+most noticeable in daily use.
 
-### Ventanas
-- Arreglado el contenido en negro al abrir desde recientes o con el gesto: la
-  app se abre ahora en el display virtual como actividad nueva, que es el único
-  camino que dibuja de verdad en esta ROM.
-- Barra de la ventana con los iconos clásicos de escritorio: colapsar, pantalla
-  completa y cerrar, más los tres puntos como único asa para arrastrar.
-- Fuera el botón de minimizar: su hueco lo ocupa el de colapsar.
-- Las asas de redimensionar se ocultan al recoger la ventana; antes seguían
-  cogiendo toques sobre algo que no se veía.
-- La burbuja minimizada ya se puede arrastrar por toda la pantalla y deja de
-  bloquear los toques de las apps que hay detrás.
+### Windows
+- Fixed black content when opening from recents or with the gesture: the app is
+  now opened on the virtual display as a new activity, which is the only path
+  that actually draws on this ROM.
+- Window bar with classic desktop icons: collapse, fullscreen and close, plus
+  the three dots as the only drag handle.
+- Removed the minimise button: its slot is taken by the collapse button.
+- The resize handles are hidden when the window is collapsed; they used to keep
+  catching touches on something invisible.
+- The minimised bubble can now be dragged across the whole screen and no longer
+  blocks touches to the apps behind it.
 
 ### Sidebar
-- El modo espejo ya no invierte el orden de las apps: se voltea el diseño, no
-  la lista.
-- Cambiar el menú de lado con él abierto se aplica al instante, espejo y
-  tarjeta de herramientas incluidos.
+- Mirror mode no longer reverses the app order: the layout is flipped, not the
+  list.
+- Flipping the menu side while it is open applies immediately, including the
+  mirror and the tools card.
 
-### Gesto
-- La esquina solo se activa cuando el gesto se ha armado de verdad: subida y
-  desvío por encima de los umbrales configurados. Antes bastaba soltar dentro
-  del recuadro.
+### Gesture
+- The corner only activates when the gesture is really armed: upward movement
+  and turn above the configured thresholds. Before, releasing inside the box was
+  enough.
 
 ## 1.3.0
 
-Primera versión estable sobre la línea de previews. Casi todo el trabajo se
-fue en las ventanas flotantes y en el sidebar, que es donde más se notaba el
-uso diario.
+First stable version on the preview line. Most of the work went into floating
+windows and the sidebar, where it was most noticeable in daily use.
 
-### Ventanas
-- Redimensionado también desde la esquina inferior izquierda. La ventana
-  mantiene fijo el borde derecho y la previsualización sigue al dedo, así que
-  ya no crece hacia el lado equivocado ni se sale de la pantalla.
-- El redimensionado dejó de temblar: el arrastre solo mueve la
-  previsualización y el tamaño real se aplica al detener el dedo o al soltar.
-- El gesto de freeform puede soltarse en cualquiera de las cuatro esquinas.
+### Windows
+- Resizing also from the bottom-left corner. The window keeps its right edge
+  fixed and the preview follows the finger, so it no longer grows the wrong way
+  or leaves the screen.
+- Resizing stopped shaking: dragging only moves the preview and the real size is
+  applied when the finger pauses or is released.
+- The freeform gesture can be released in any of the four corners.
 
-### Gesto
-- El deslizamiento hacia arriba normal vuelve a ser del sistema, así que las
-  recientes se abren como siempre. La esquina solo se arma cuando has subido
-  un poco y luego giras hacia un lado.
-- Los dos umbrales son ajustables en Ajustes: cuánto hay que subir y cuán
-  firme tiene que ser el giro.
-- El carrusel de tareas ya no se queda abierto detrás de la ventana nueva.
+### Gesture
+- A normal upward swipe belongs to the system again, so recents open as usual.
+  The corner only arms when you have swiped up a little and then turned to a
+  side.
+- Both thresholds are adjustable in Settings: how far to swipe up and how firm
+  the turn must be.
+- The task carousel no longer stays open behind the new window.
 
 ### Sidebar
-- Ancho y transparencia se aplican al momento, sin reiniciar la barra.
-- La barra se puede arrastrar por la pantalla con un asa al pie del menú:
-  vertical libre, pegada siempre a un borde.
-- Los favoritos pasan a una cuadrícula de dos columnas con límite de diez
-  apps.
-- Los tres puntitos abren un selector de apps integrado: buscar, tocar para
-  abrir en ventana y mantener pulsado para fijar.
-- Tocar una app fijada vuelve a abrirla (antes cerraba el menú y no hacía
-  nada).
-- Fuera la tarjeta de herramientas vacía que había junto al sidebar.
+- Width and transparency apply instantly, without restarting the bar.
+- The bar can be dragged around the screen with a handle at the bottom of the
+  menu: vertically free, always attached to one edge.
+- Favourites become a two-column grid limited to ten apps.
+- The three dots open an embedded app picker: search, tap to open in a window
+  and long-press to pin.
+- Tapping a pinned app opens it again (it used to close the menu and do
+  nothing).
+- Removed the empty tools card that used to sit next to the sidebar.
 
-### Arreglos
-- El interruptor de encendido ahora sí apaga el sidebar.
-- Los ajustes ya no se revierten al guardar desde otra pantalla.
-- Window Implementation Method se guarda correctamente.
-- Corregido un fallo del listener de tareas que podía tumbar el sistema al
-  minimizar una ventana.
-- Las ventanas flotantes se anclan a la esquina superior izquierda en vez de
-  quedar centradas.
+### Fixes
+- The power switch now actually turns off the sidebar.
+- Settings no longer revert when saved from another screen.
+- Window Implementation Method is saved correctly.
+- Fixed a task listener bug that could bring down the system when minimising a
+  window.
+- Floating windows are anchored to the top-left corner instead of staying
+  centred.
