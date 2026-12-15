@@ -385,63 +385,75 @@ object YAMFManager : IYAMFManager.Stub() {
             startCmd
         }
 
+        if (isSmooth) {
+            // Smooth Freeform uses the native freeform window with its own
+            // system caption bar/controls; do not create the legacy YAMF
+            // overlay card (header, pin, bottom handle, resize handles...).
+            launchSmoothFreeform(resolvedCmd, taskId)
+            return
+        }
+
         AppWindow(
             CommonContextWrapper.createAppCompatContext(systemUiContext.createContext()),
             config.flags,
             resolvedCmd
         ) { window, displayId ->
-            // Key by the window's own id: in smooth freeform every window
-            // reports displayId 0, so displayId is data, not identity.
             addWindow(window.windowId, window)
-            
-            if (isSmooth) {
-                fun startFreshSmooth() {
-                    val targetComponent = resolvedCmd?.componentName ?: return
-                    pendingSmoothFreeformApps.add(targetComponent)
-                    // Start new activity in freeform
-                    val options = android.app.ActivityOptions.makeBasic()
-                    XposedHelpers.callMethod(options, "setLaunchWindowingMode", WINDOWING_MODE_FREEFORM)
+            resolvedCmd?.startAuto(displayId)
+        }
+    }
 
-                    val intent = Intent().apply {
-                        component = targetComponent
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
-                        addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-                    }
+    private fun defaultSmoothBounds(): android.graphics.Rect {
+        val dm = Instances.systemContext.resources.displayMetrics
+        val width = config.defaultWindowWidth.dpToPx().toInt()
+        val height = config.defaultWindowHeight.dpToPx().toInt()
+        val left = ((dm.widthPixels - width) / 2).coerceAtLeast(0)
+        val top = ((dm.heightPixels - height) / 2).coerceAtLeast(0)
+        return android.graphics.Rect(left, top, left + width, top + height)
+    }
 
-                    val userHandle = XposedHelpers.callStaticMethod(
-                        android.os.UserHandle::class.java,
-                        "of",
-                        resolvedCmd?.userId ?: 0
-                    )
-
-                    XposedHelpers.callMethod(
-                        Instances.systemContext,
-                        "startActivityAsUser",
-                        intent,
-                        options.toBundle(),
-                        userHandle
-                    )
-                }
-                // Launch Method in smooth mode: Start Activity always opens a
-                // fresh freeform activity; Move Task / Hybrid move the existing
-                // task when known (Hybrid falls back to a fresh activity).
-                val startFresh = config.windowfy == 1 || taskId <= 0
-                val hasComponent = resolvedCmd?.componentName != null
-                if (!startFresh && hasComponent) {
-                    if (switchToSmoothFreeform(taskId)) {
-                        window.currentTaskId = taskId
-                    } else if (config.windowfy == 2) {
-                        startFreshSmooth()
-                    }
-                } else if (startFresh && hasComponent) {
-                    startFreshSmooth()
-                } else if (taskId > 0) {
-                    if (switchToSmoothFreeform(taskId)) window.currentTaskId = taskId
-                }
-            } else {
-                resolvedCmd?.startAuto(displayId)
+    private fun launchSmoothFreeform(resolvedCmd: StartCmd?, taskId: Int) {
+        fun startFreshSmooth() {
+            val targetComponent = resolvedCmd?.componentName ?: return
+            val options = android.app.ActivityOptions.makeBasic()
+            XposedHelpers.callMethod(
+                options, "setLaunchWindowingMode", WINDOWING_MODE_FREEFORM
+            )
+            runCatching { options.setLaunchBounds(defaultSmoothBounds()) }
+            val intent = Intent().apply {
+                component = targetComponent
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+                addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
             }
+            val userHandle = XposedHelpers.callStaticMethod(
+                android.os.UserHandle::class.java,
+                "of",
+                resolvedCmd?.userId ?: 0
+            )
+            runCatching {
+                XposedHelpers.callMethod(
+                    Instances.systemContext,
+                    "startActivityAsUser",
+                    intent,
+                    options.toBundle(),
+                    userHandle
+                )
+            }.onFailure { log(TAG, "startFreshSmooth failed", it) }
+        }
+        // Launch Method in smooth mode: Start Activity opens a fresh freeform
+        // activity; Move Task / Hybrid move the existing task when known
+        // (Hybrid falls back to a fresh activity).
+        val startFresh = config.windowfy == 1 || taskId <= 0
+        val hasComponent = resolvedCmd?.componentName != null
+        when {
+            !startFresh && hasComponent -> {
+                if (!switchToSmoothFreeform(taskId) && config.windowfy == 2) {
+                    startFreshSmooth()
+                }
+            }
+            startFresh && hasComponent -> startFreshSmooth()
+            taskId > 0 -> switchToSmoothFreeform(taskId)
         }
     }
 
@@ -493,15 +505,8 @@ object YAMFManager : IYAMFManager.Stub() {
             val wct = XposedHelpers.newInstance(wctClass)
             val token = XposedHelpers.getObjectField(taskInfo, "token")
             XposedHelpers.callMethod(wct, "setWindowingMode", token, WINDOWING_MODE_FREEFORM)
-            // Set initial bounds centered on the main display; AppWindow then
-            // aligns them with the overlay content rect via updateSmoothBounds.
-            val dm = Instances.systemContext.resources.displayMetrics
-            val width = config.defaultWindowWidth.dpToPx().toInt()
-            val height = config.defaultWindowHeight.dpToPx().toInt()
-            val left = (dm.widthPixels - width) / 2
-            val top = (dm.heightPixels - height) / 2
-            val bounds = android.graphics.Rect(left, top, left + width, top + height)
-            XposedHelpers.callMethod(wct, "setBounds", token, bounds)
+            // Initial bounds centered on the main display.
+            XposedHelpers.callMethod(wct, "setBounds", token, defaultSmoothBounds())
             val controller = XposedHelpers.callMethod(
                 Instances.activityTaskManager, "getWindowOrganizerController"
             )

@@ -20,15 +20,10 @@ object FreeformHook {
     fun init(classLoader: ClassLoader) {
         runCatching { hookRelaunch(classLoader) }.onFailure { log(TAG, "hookRelaunch failed", it) }
         runCatching { hookAdditionalRelaunchPoints(classLoader) }.onFailure { log(TAG, "hookAdditionalRelaunchPoints failed", it) }
-        // The fullscreen-config spoofing/scaling path relies on newer WMS
-        // behaviour. On Android 14 it makes the hosted task render fullscreen
-        // behind the overlay instead of inside its freeform bounds, so keep the
-        // real freeform window there and only use spoofing on newer releases.
-        if (android.os.Build.VERSION.SDK_INT >= 35) {
-            runCatching { hookConfigSpoofing(classLoader) }.onFailure { log(TAG, "hookConfigSpoofing failed", it) }
-            runCatching { hookSurfaceScaling(classLoader) }.onFailure { log(TAG, "hookSurfaceScaling failed", it) }
-            runCatching { hookInputScaling(classLoader) }.onFailure { log(TAG, "hookInputScaling failed", it) }
-        }
+        // Smooth Freeform now uses the native freeform window with its own
+        // system decorations/controls; the fullscreen-config spoofing and task
+        // surface scaling belonged to the old YAMF overlay approach and are no
+        // longer installed.
     }
 
     private fun shouldForcePreventRelaunch(activityRecord: Any): Boolean {
@@ -38,16 +33,16 @@ object FreeformHook {
 
             val isSmoothTask = YAMFManager.smoothFreeformTasks.contains(taskId)
             val isForcePrevent = runCatching { YAMFManager.config.forcePreventRelaunch }.getOrDefault(false)
-            
-            if (isSmoothTask) return true
-            
+
             if (isForcePrevent) {
                 val windowingMode = XposedHelpers.callMethod(task, "getWindowingMode") as Int
                 val displayId = XposedHelpers.callMethod(task, "getDisplayId") as Int
-                
-                // 1. 丝滑模式 (Freeform)
-                // 2. Legacy 模式 (处于虚拟显示器上)
-                if (windowingMode == WINDOWING_MODE_FREEFORM || YAMFManager.isManagedDisplay(displayId)) {
+
+                // 1. Smooth Native Freeform
+                // 2. Legacy Virtual Display
+                if (isSmoothTask || windowingMode == WINDOWING_MODE_FREEFORM ||
+                    YAMFManager.isManagedDisplay(displayId)
+                ) {
                     return true
                 }
             }
