@@ -444,7 +444,10 @@ class AppWindow(
         // Mark the overlay window as a trusted overlay so touches passing
         // through the excluded content region are not blocked by Android's
         // untrusted-touch occlusion check when the window is pinned.
-        params.privateFlags = params.privateFlags or trustedOverlayPrivateFlag
+        runCatching {
+            val privateFlags = XposedHelpers.getIntField(params, "privateFlags")
+            XposedHelpers.setIntField(params, "privateFlags", privateFlags or trustedOverlayPrivateFlag)
+        }.onFailure { Log.w(TAG, "Unable to mark overlay window as trusted", it) }
         binding.root.let { layout ->
             Instances.windowManager.addView(layout, params)
         }
