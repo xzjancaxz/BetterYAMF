@@ -239,6 +239,26 @@ class SettingActivity : AppCompatActivity() {
                 2 -> "Hybrid"
                 else -> "Unavailable"
             }
+
+            // These switches used to be saved only in onDestroy() and the
+            // launcher was never notified, so enabling a hook did nothing until
+            // the next reboot. Save and push the config on every change.
+            sHookLauncherHookRecents.setOnCheckedChangeListener { _, checked ->
+                ConfigStore.update { it.hookLauncher.hookRecents = checked }
+                pushLauncherConfig()
+            }
+            sHookLauncherHookTaskbar.setOnCheckedChangeListener { _, checked ->
+                ConfigStore.update { it.hookLauncher.hookTaskbar = checked }
+                pushLauncherConfig()
+            }
+            sHookLauncherHookPopup.setOnCheckedChangeListener { _, checked ->
+                ConfigStore.update { it.hookLauncher.hookPopup = checked }
+                pushLauncherConfig()
+            }
+            sHookLauncherHookTransientTaskbar.setOnCheckedChangeListener { _, checked ->
+                ConfigStore.update { it.hookLauncher.hookTransientTaskbar = checked }
+                pushLauncherConfig()
+            }
         }
     }
 
@@ -284,5 +304,7 @@ class SettingActivity : AppCompatActivity() {
             }
             preference.edit().putBoolean("useAppList", sUseAppList.isChecked).apply()
         }
+        // Keep the launcher in sync with whatever was saved when leaving.
+        pushLauncherConfig()
     }
 }
