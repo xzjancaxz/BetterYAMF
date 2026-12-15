@@ -774,6 +774,12 @@ class AppWindow(
             // content bounds for updateSmoothBounds and the resize handles, but
             // it never draws or creates a surface.
             surfaceView.visibility = View.INVISIBLE
+            // Collapse/rotate/pin are legacy Virtual Display controls; in
+            // native freeform they would shrink or lock only the overlay
+            // chrome while leaving the task window untouched.
+            binding.ibBarCollapse.visibility = View.GONE
+            binding.ibBarRotate.visibility = View.GONE
+            binding.ibBarPin.visibility = View.GONE
             setupSmoothTouchableRegion()
             binding.cvParent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 if (config.windowMode == 1 && !isDestroyed) updateSmoothBounds()
@@ -1084,12 +1090,17 @@ class AppWindow(
         if (config.windowMode != 1 || currentTaskId == -1 || isDestroyed) return
         if (isMini || isCollapsed || isUserResizing) return
         val location = IntArray(2)
-        binding.cvParent.getLocationOnScreen(location)
+        binding.cvParent.getLocationInWindow(location)
+        val lp = binding.root.layoutParams as? WindowManager.LayoutParams
+        val baseX = lp?.x ?: 0
+        val baseY = lp?.y ?: 0
         val headerHeight = binding.ibSuper.height.takeIf { it > 0 } ?: 28.dpToPx().toInt()
         // The hosted task fills the content area below the header; the overlay
-        // header (and bottom handle) sit outside it.
-        val left = location[0]
-        val top = location[1] + headerHeight
+        // header (and bottom handle) sit outside it. Use the window params and
+        // the in-window offset rather than getLocationOnScreen(): the latter is
+        // stale right after updateViewLayout during drags/resizes.
+        val left = baseX + location[0]
+        val top = baseY + location[1] + headerHeight
         val width = binding.cvParent.width
         val height = binding.cvParent.height - headerHeight
         if (width <= 0 || height <= 0) return
