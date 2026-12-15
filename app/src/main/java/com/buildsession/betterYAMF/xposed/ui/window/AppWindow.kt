@@ -872,6 +872,21 @@ class AppWindow(
         binding.cvBar.visibility = if (isPinned) View.GONE else View.VISIBLE
         binding.cvBarClickMask.visibility = if (isPinned) View.GONE else View.VISIBLE
         binding.opacitySlider.visibility = if (isPinned) View.VISIBLE else View.GONE
+        // While pinned the window is fixed: resizing, minimising, fullscreen and
+        // closing are disabled and shown in dim grey.
+        val headerButtons = listOf(
+            binding.ibBarCollapse,
+            binding.ibBarFullscreen,
+            binding.ibBarClose
+        )
+        headerButtons.forEach { button ->
+            button.isEnabled = !isPinned
+            button.imageTintList =
+                ColorStateList.valueOf(if (isPinned) PIN_OFF_COLOR else Color.WHITE)
+            button.alpha = if (isPinned) 0.6f else 1f
+        }
+        binding.ibLeftResize.isEnabled = !isPinned
+        binding.ibRightResize.isEnabled = !isPinned
         if (isPinned) {
             val value = opacitySliderValue.coerceIn(0f, 1f)
             if (binding.opacitySlider.value != value) binding.opacitySlider.value = value
@@ -1897,6 +1912,7 @@ class AppWindow(
             var rightEdge = 0
 
             override fun onTouch(v: View, event: MotionEvent): Boolean {
+                if (isPinned) return false
                 val minWidth = 180.dpToPx().toInt()
                 val minHeight = 220.dpToPx().toInt()
                 val metrics = context.resources.displayMetrics
@@ -1988,6 +2004,7 @@ class AppWindow(
             var offsetY = 0F
 
             override fun onTouch(v: View, event: MotionEvent): Boolean {
+                if (isPinned) return false
                 when(event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         beginX = event.rawX
