@@ -236,8 +236,18 @@ object YAMFManager : IYAMFManager.Stub() {
             val targets = mutableListOf<String>()
             intent.getStringExtra("sender")?.let(targets::add)
             targets += LAUNCHER_PACKAGES
+            log(TAG, "launcher config requested by ${intent.getStringExtra("sender")}")
             targets.distinct().forEach { pkg ->
-                ActivityManagerApis.broadcastIntent(Intent(payload).apply { `package` = pkg }, 0)
+                val delivery = Intent(payload).apply { `package` = pkg }
+                // Deliver both through the system context and through the
+                // activity manager helper: one of the two paths may be
+                // restricted on a given ROM, and the launcher only needs to
+                // receive the same config once.
+                runCatching { systemContext.sendBroadcast(Intent(delivery)) }
+                    .onFailure { log(TAG, "config sendBroadcast failed for $pkg", it) }
+                runCatching {
+                    ActivityManagerApis.broadcastIntent(Intent(delivery), 0)
+                }.onFailure { log(TAG, "config AM broadcast failed for $pkg", it) }
             }
         }
 

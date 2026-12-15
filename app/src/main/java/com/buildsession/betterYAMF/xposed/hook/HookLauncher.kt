@@ -93,6 +93,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private var currentLpparam: XC_LoadPackage.LoadPackageParam? = null
     private var recentHookErrorLogged = false
     private var popupHookErrorLogged = false
+    private var recentShortcutLogged = false
+    private var lastConfigRequestAt = 0L
     private var popupFactory: Any? = null
     private val popupShortcutInstances: MutableSet<Any> =
         java.util.Collections.newSetFromMap(java.util.WeakHashMap<Any, Boolean>())
@@ -217,11 +219,12 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
                     // This launcher has no com.android.launcher3.Launcher to hook,
                     // so the settings receiver is installed on first input.
-                    if (!configReceiverReady || !forceNormalReceiverReady) {
+                    if (!configReceiverReady || !forceNormalReceiverReady || !configReceived) {
                         val app = AndroidAppHelper.currentApplication()
                         if (app != null) {
                             ensureConfigReceiver(app)
                             ensureForceNormalReceiver(app)
+                            if (!configReceived) requestLauncherConfig(app)
                         }
                     }
 
@@ -437,6 +440,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     runCatching {
                         ensureConfigReceiver(app)
                         ensureForceNormalReceiver(app)
+                        if (!configReceived) requestLauncherConfig(app)
                     }.onFailure { error -> log(TAG, "launcher config receiver failed", error) }
                     isRegistered = true
                 }
@@ -454,9 +458,19 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
             configReceiverReady = true
         }.onFailure { log(TAG, "config receiver failed", it) }
         if (!configReceiverReady) return
+        requestLauncherConfig(app, force = true)
+    }
+
+    // No package restriction here: a broadcast addressed to "android" from
+    // this process was not delivered on this ROM. The bare action reaches the
+    // system receiver. Retry while no config has arrived instead of sending
+    // it only once at the first touch.
+    private fun requestLauncherConfig(app: android.app.Application, force: Boolean = false) {
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastConfigRequestAt < 1500L) return
+        lastConfigRequestAt = now
         runCatching {
             app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
-                `package` = "android"
                 putExtra("sender", app.packageName)
             })
         }.onFailure { log(TAG, "config request failed", it) }
@@ -485,6 +499,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         hookTransientTaskbarEnabled =
             intent.getBooleanExtra(EXTRA_HOOK_TRANSIENT_TASKBAR, false)
         configReceived = true
+        log(TAG, "launcher config received hookRecents=$hookRecentsEnabled hookPopup=$hookPopupEnabled")
         val lpparam = currentLpparam
         if (lpparam != null) {
             if (hookTaskbarEnabled && !taskbarHookInstalled) {
@@ -613,6 +628,10 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         action, activity, itemInfo, originalView
                     )
                     shortcuts.add(shortcut)
+                    if (!recentShortcutLogged) {
+                        recentShortcutLogged = true
+                        log(TAG, "recent shortcut added task=$taskId component=$component")
+                    }
                 }.onFailure { error ->
                     if (!recentHookErrorLogged) {
                         recentHookErrorLogged = true
