@@ -21,52 +21,91 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
+    <!-- Fills the rounded bottom corners of the content card with the same
+         dark colour as the bottom bar so the bar joins the window seamlessly. -->
+    <View
+        android:id="@+id/bottomCornerFill"
+        android:layout_width="0dp"
+        android:layout_height="12dp"
+        android:background="#FF17181C"
+        android:importantForAccessibility="no"
+        app:layout_constraintBottom_toBottomOf="@+id/cvParent"
+        app:layout_constraintEnd_toEndOf="@+id/cvParent"
+        app:layout_constraintStart_toStartOf="@+id/cvParent" />
+
     <RelativeLayout
         android:id="@+id/rlBarControllerBottom"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
+        android:layout_width="0dp"
+        android:layout_height="28dp"
+        android:background="#FF17181C"
         android:gravity="center"
         app:layout_constraintEnd_toEndOf="@+id/cvParent"
-        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintStart_toStartOf="@+id/cvParent"
         app:layout_constraintTop_toBottomOf="@+id/cvParent">
+
+        <ImageButton
+            android:id="@+id/ibBarBack"
+            android:layout_width="40dp"
+            android:layout_height="match_parent"
+            android:layout_alignParentStart="true"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Back"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_win_back"
+            android:tint="#FFFFFFFF" />
+
+        <ImageButton
+            android:id="@+id/ibBarCapture"
+            android:layout_width="40dp"
+            android:layout_height="match_parent"
+            android:layout_alignParentEnd="true"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Capture window"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_win_capture"
+            android:tint="#FFFFFFFF" />
 
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cvBar"
             android:layout_width="100dp"
             android:layout_height="4dp"
-            android:layout_marginHorizontal="10dp"
-            android:layout_marginTop="7dp"
+            android:layout_centerInParent="true"
             android:backgroundTint="#ffffff"
-            app:cardElevation="8dp"
+            app:cardElevation="4dp"
             app:cardCornerRadius="2dp"
             app:strokeWidth="0dp" />
 
         <View
             android:id="@+id/cvBarClickMask"
-            android:layout_width="100dp"
-            android:layout_height="30dp"
+            android:layout_width="120dp"
+            android:layout_height="match_parent"
+            android:layout_centerInParent="true"
             android:background="@android:color/transparent"
             app:strokeWidth="0dp" />
 
-        <!-- Shown instead of the handle when the window is pinned: the handle
-             becomes the opacity slider. -->
+        <!-- Shown instead of the handle/buttons when the window is pinned:
+             the bottom bar becomes a compact opacity slider. -->
         <com.google.android.material.slider.Slider
             android:id="@+id/opacitySlider"
-            android:layout_width="160dp"
-            android:layout_height="32dp"
-            android:layout_centerHorizontal="true"
+            android:layout_width="120dp"
+            android:layout_height="24dp"
+            android:layout_centerInParent="true"
             android:stepSize="0.05"
             android:valueFrom="0.0"
             android:valueTo="1.0"
             android:visibility="gone"
             app:haloColor="#33FFFFFF"
-            app:haloRadius="12dp"
+            app:haloRadius="8dp"
             app:labelBehavior="gone"
             app:thumbColor="#FFFFFFFF"
-            app:thumbRadius="7dp"
+            app:thumbHeight="16dp"
+            app:thumbRadius="3dp"
+            app:thumbWidth="4dp"
             app:trackColorActive="#FFFFFFFF"
             app:trackColorInactive="#66FFFFFF"
-            app:trackHeight="4dp" />
+            app:trackHeight="3dp" />
     </RelativeLayout>
 
     <RelativeLayout

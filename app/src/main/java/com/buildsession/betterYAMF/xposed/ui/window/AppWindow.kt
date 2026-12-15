@@ -6,6 +6,7 @@ import android.app.ActivityManager
 import android.app.ActivityTaskManager
 import android.app.ITaskStackListenerProxy
 import android.content.BroadcastReceiver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Context.DISPLAY_SERVICE
 import android.content.Intent
@@ -23,10 +24,16 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
+import android.media.MediaScannerConnection
 import android.hardware.display.VirtualDisplay
 import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Log
 import android.util.TypedValue
 import android.view.Display
@@ -37,6 +44,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceControl
 import android.view.SurfaceHolder
@@ -87,7 +95,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
 import java.lang.reflect.Method
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.pow
@@ -305,6 +318,7 @@ class AppWindow(
             }
         }
         setupTouchableRegionListener()
+        applyBottomBarBackground()
 
         // SurfaceView owns a separate compositor layer; the CardView's radius alone
         // cannot clip it. Extend the outline above the content to round only the bottom.
@@ -473,7 +487,7 @@ class AppWindow(
 
                 binding.cvappIcon.visibility = View.INVISIBLE
                 animateAlpha(binding.rlBarControllerBottom, 1f, 0f) {
-                    binding.rlBarControllerBottom.visibility = View.GONE
+                    setBottomBarVisible(false)
                 }
 
                 animateScaleThenResize(
@@ -500,6 +514,8 @@ class AppWindow(
             true
         }
         binding.ibBarPin.setOnClickListener { setPinned(!isPinned) }
+        binding.ibBarBack.setOnClickListener { sendBackKeyToHostedWindow() }
+        binding.ibBarCapture.setOnClickListener { captureHostedWindow() }
         binding.opacitySlider.addOnChangeListener { _, value, fromUser ->
             if (fromUser) applyWindowOpacity(value)
         }
@@ -620,7 +636,7 @@ class AppWindow(
 
             binding.cvappIcon.visibility = View.INVISIBLE
             animateAlpha(binding.rlBarControllerBottom, 1f, 0f) {
-                binding.rlBarControllerBottom.visibility = View.GONE
+                setBottomBarVisible(false)
             }
 
             animateScaleThenResize(
@@ -907,13 +923,33 @@ class AppWindow(
         updateBarControllerVisibility()
     }
 
+    private fun applyBottomBarBackground() {
+        val radius = config.windowRoundedCorner.dpToPx().coerceAtLeast(0f)
+        binding.rlBarControllerBottom.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(0xFF17181C.toInt())
+            cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, radius, radius, radius, radius)
+        }
+        binding.bottomCornerFill.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(0xFF17181C.toInt())
+        }
+        binding.bottomCornerFill.updateLayoutParams { height = radius.toInt().coerceAtLeast(1) }
+    }
+
+    private fun setBottomBarVisible(show: Boolean) {
+        if (!::binding.isInitialized) return
+        binding.rlBarControllerBottom.visibility = if (show) View.VISIBLE else View.GONE
+        binding.bottomCornerFill.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) updatePinState()
+    }
+
     /** Keep the resize affordance below the content, including landscape. */
     private fun updateBarControllerVisibility() {
         if (!::binding.isInitialized) return
         val show = !isMini && !isCollapsed
-        binding.rlBarControllerBottom.visibility = if (show) View.VISIBLE else View.GONE
         binding.rlBarControllerSide.visibility = View.GONE
-        if (show) updatePinState()
+        setBottomBarVisible(show)
     }
 
     /** Applies the pin look/behaviour: handle when free, opacity slider when fixed. */
@@ -929,6 +965,17 @@ class AppWindow(
         binding.cvBar.visibility = if (isPinned) View.GONE else View.VISIBLE
         binding.cvBarClickMask.visibility = if (isPinned) View.GONE else View.VISIBLE
         binding.opacitySlider.visibility = if (isPinned) View.VISIBLE else View.GONE
+        // Back/capture only exist in the normal (unpinned) bottom bar; when
+        // pinned the bar becomes the compact opacity slider.
+        binding.ibBarBack.visibility = if (isPinned) View.GONE else View.VISIBLE
+        binding.ibBarCapture.visibility = if (isPinned) View.GONE else View.VISIBLE
+        binding.ibBarBack.isEnabled = !isPinned
+        binding.ibBarCapture.isEnabled = !isPinned
+        val barHeight = (if (isPinned) 24 else 28).dpToPx().toInt()
+        val barParams = binding.rlBarControllerBottom.layoutParams
+        if (barParams != null && barParams.height != barHeight) {
+            binding.rlBarControllerBottom.updateLayoutParams { height = barHeight }
+        }
         // While pinned the window is fixed: resizing, minimising, fullscreen and
         // closing are disabled and shown in dim grey.
         val headerButtons = listOf(
@@ -1265,6 +1312,8 @@ class AppWindow(
             !MaterialColors.isColorLight(headerColor)
         if (useColoredHeader) {
             binding.ibSuper.backgroundTintList = ColorStateList.valueOf(headerColor)
+            binding.rlBarControllerBottom.backgroundTintList = ColorStateList.valueOf(headerColor)
+            binding.bottomCornerFill.backgroundTintList = ColorStateList.valueOf(headerColor)
             val darkTheme = (context.resources.configuration.uiMode and
                 Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             controllerContrastColor = if (MaterialColors.isColorLight(headerColor) xor darkTheme) {
@@ -1278,6 +1327,8 @@ class AppWindow(
             }
         } else {
             binding.ibSuper.backgroundTintList = null
+            binding.rlBarControllerBottom.backgroundTintList = null
+            binding.bottomCornerFill.backgroundTintList = null
             controllerContrastColor = null
         }
         updatePinState()
@@ -1926,7 +1977,7 @@ class AppWindow(
         }
         else if (!isMini) {
             binding.rootClickMask.visibility = View.VISIBLE
-            binding.rlBarControllerBottom.visibility = View.GONE
+            setBottomBarVisible(false)
             binding.rlBarControllerSide.visibility = View.GONE
             isMini = true
 
@@ -1985,7 +2036,7 @@ class AppWindow(
             bindingRightBackGesture.root.visibility = View.VISIBLE
         } else {
             binding.rootClickMask.visibility = View.VISIBLE
-            binding.rlBarControllerBottom.visibility = View.GONE
+            setBottomBarVisible(false)
             binding.rlBarControllerSide.visibility = View.GONE
             binding.ibLeftResize.visibility = View.GONE
             binding.ibRightResize.visibility = View.GONE
@@ -2485,6 +2536,137 @@ class AppWindow(
                 }
             }, 500L)
         }.onFailure { Log.w(TAG, "Unable to restore the window after unlocking", it) }
+    }
+
+    private fun sendBackKeyToHostedWindow() {
+        if (isDestroyed || isPinned || displayId < 0) return
+        val now = SystemClock.uptimeMillis()
+        val events = arrayOf(
+            KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0),
+            KeyEvent(now, now + 30L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0)
+        )
+        for (event in events) {
+            try {
+                val applied = setInputDisplayId?.let { method ->
+                    runCatching { method.invoke(event, displayId) }.isSuccess
+                } ?: false
+                if (!applied) {
+                    runCatching { XposedHelpers.callMethod(event, "setDisplayId", displayId) }
+                }
+                Instances.inputManager.injectInputEvent(event, 0)
+            } catch (error: Throwable) {
+                Log.e(TAG, "Unable to send back key to display $displayId", error)
+                break
+            }
+        }
+    }
+
+    private fun captureHostedWindow() {
+        if (isDestroyed || isPinned || !::binding.isInitialized) return
+        when (val view = surfaceView) {
+            is SurfaceView -> {
+                val width = view.width
+                val height = view.height
+                if (width <= 0 || height <= 0) return
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val handler = Handler(Looper.getMainLooper())
+                runCatching {
+                    PixelCopy.request(view, bitmap, { result ->
+                        if (result == PixelCopy.SUCCESS) {
+                            saveCapturedBitmap(bitmap)
+                        } else {
+                            bitmap.recycle()
+                            TipUtil.showToast("No se pudo capturar la ventana")
+                        }
+                    }, handler)
+                }.onFailure { error ->
+                    bitmap.recycle()
+                    Log.e(TAG, "PixelCopy request failed", error)
+                    TipUtil.showToast("No se pudo capturar la ventana")
+                }
+            }
+            is TextureView -> {
+                val bitmap = runCatching { view.bitmap }.getOrNull()
+                if (bitmap != null) {
+                    saveCapturedBitmap(bitmap)
+                } else {
+                    TipUtil.showToast("No se pudo capturar la ventana")
+                }
+            }
+        }
+    }
+
+    private fun saveCapturedBitmap(bitmap: Bitmap) {
+        val name = "YAMF_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+            .format(Date()) + ".png"
+        var saved = false
+        // Preferred path: MediaStore insert (scoped storage friendly).
+        runCatching {
+            val resolver = Instances.systemContext.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    Environment.DIRECTORY_PICTURES + "/YAMF"
+                )
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (uri != null) {
+                resolver.openOutputStream(uri)?.use { out ->
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        throw IllegalStateException("PNG compress failed")
+                    }
+                } ?: throw IllegalStateException("No output stream")
+                val done = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+                saved = true
+            }
+        }.onFailure { Log.w(TAG, "MediaStore screenshot save failed", it) }
+
+        if (!saved) {
+            val dirs = listOf(
+                File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    "YAMF"
+                ),
+                File("/data/media/0/Pictures/YAMF")
+            )
+            for (dir in dirs) {
+                val ok = runCatching {
+                    if (!dir.exists() && !dir.mkdirs()) {
+                        throw IllegalStateException("Cannot create ${dir.absolutePath}")
+                    }
+                    val file = File(dir, name)
+                    FileOutputStream(file).use { out ->
+                        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                            throw IllegalStateException("PNG compress failed")
+                        }
+                    }
+                    MediaScannerConnection.scanFile(
+                        Instances.systemContext,
+                        arrayOf(file.absolutePath),
+                        arrayOf("image/png"),
+                        null
+                    )
+                    true
+                }.onFailure {
+                    Log.w(TAG, "Direct screenshot save failed in ${dir.absolutePath}", it)
+                }.getOrDefault(false)
+                if (ok) {
+                    saved = true
+                    break
+                }
+            }
+        }
+        bitmap.recycle()
+        TipUtil.showToast(
+            if (saved) "Captura guardada en Pictures/YAMF"
+            else "No se pudo guardar la captura"
+        )
     }
 
     private fun markSurfaceTrustedOverlay() {
