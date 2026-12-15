@@ -384,14 +384,14 @@ object YAMFManager : IYAMFManager.Stub() {
             
             if (isSmooth) {
                 fun startFreshSmooth() {
-                    val component = startCmd?.componentName ?: return
-                    pendingSmoothFreeformApps.add(component)
+                    val targetComponent = startCmd?.componentName ?: return
+                    pendingSmoothFreeformApps.add(targetComponent)
                     // Start new activity in freeform
                     val options = android.app.ActivityOptions.makeBasic()
                     XposedHelpers.callMethod(options, "setLaunchWindowingMode", WINDOWING_MODE_FREEFORM)
 
                     val intent = Intent().apply {
-                        component = component
+                        component = targetComponent
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
                         addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)

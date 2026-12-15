@@ -1125,7 +1125,9 @@ class AppWindow(
                         ) {
                             val w = binding.root.width
                             val h = binding.root.height
-                            if (w > 0 && h > 0) region.union(0, 0, w, h)
+                            if (w > 0 && h > 0) {
+                                region.union(android.graphics.Rect(0, 0, w, h))
+                            }
                         } else {
                             addTouchableRect(region, binding.ibSuper)
                             addTouchableRect(region, binding.rlBarControllerBottom)
@@ -1151,7 +1153,9 @@ class AppWindow(
         view.getLocationInWindow(loc)
         val w = view.width
         val h = view.height
-        if (w > 0 && h > 0) region.union(loc[0], loc[1], loc[0] + w, loc[1] + h)
+        if (w > 0 && h > 0) {
+            region.union(android.graphics.Rect(loc[0], loc[1], loc[0] + w, loc[1] + h))
+        }
     }
 
     private fun updateTask(taskInfo: ActivityManager.RunningTaskInfo) {

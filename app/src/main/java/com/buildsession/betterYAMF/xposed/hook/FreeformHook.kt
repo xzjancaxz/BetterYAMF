@@ -196,15 +196,27 @@ object FreeformHook {
                 // the task surface. Skip the frame instead of poisoning the matrix.
                 if (spoofedBounds.isEmpty || spoofedBounds.width() <= 0 || spoofedBounds.height() <= 0) return@hookAfter
                 if (physicalBounds.width() <= 0 || physicalBounds.height() <= 0) return@hookAfter
-                
-                val scaleX = physicalBounds.width().toFloat() / spoofedBounds.width()
-                val scaleY = physicalBounds.height().toFloat() / spoofedBounds.height()
+                if (physicalBounds == spoofedBounds) return@hookAfter
+
+                val scaleX = (physicalBounds.width().toFloat() / spoofedBounds.width())
+                    .coerceIn(0.05f, 20f)
+                val scaleY = (physicalBounds.height().toFloat() / spoofedBounds.height())
+                    .coerceIn(0.05f, 20f)
                 
                 val surfaceControl = XposedHelpers.getObjectField(task, "mSurfaceControl") as? SurfaceControl ?: return@hookAfter
                 val transaction = XposedHelpers.callMethod(task, "getSyncTransaction") as SurfaceControl.Transaction
                 
                 XposedHelpers.callMethod(transaction, "setMatrix", surfaceControl, scaleX, 0f, 0f, scaleY)
                 XposedHelpers.callMethod(transaction, "setPosition", surfaceControl, physicalBounds.left.toFloat(), physicalBounds.top.toFloat())
+            } else {
+                // Leaving smooth freeform (e.g. sent to fullscreen): undo the
+                // scaled/positioned task surface so it renders normally again.
+                runCatching {
+                    val surfaceControl = XposedHelpers.getObjectField(task, "mSurfaceControl") as? SurfaceControl ?: return@runCatching
+                    val transaction = XposedHelpers.callMethod(task, "getSyncTransaction") as SurfaceControl.Transaction
+                    XposedHelpers.callMethod(transaction, "setMatrix", surfaceControl, 1f, 0f, 0f, 1f)
+                    XposedHelpers.callMethod(transaction, "setPosition", surfaceControl, 0f, 0f)
+                }
             }
         }
     }
@@ -231,12 +243,17 @@ object FreeformHook {
                         if (spoofedBounds.isEmpty || spoofedBounds.width() <= 0 || spoofedBounds.height() <= 0) return
                         if (physicalBounds.width() <= 0 || physicalBounds.height() <= 0) return
                         
-                        val scaleX = physicalBounds.width().toFloat() / spoofedBounds.width()
+                        val scaleX = (physicalBounds.width().toFloat() / spoofedBounds.width())
+                            .coerceIn(0.05f, 20f)
                         // Inverse scale for input
                         val inputScale = 1.0f / scaleX
                         
                         val inputWindowHandleWrapper = param.args[0]
                         XposedHelpers.callMethod(inputWindowHandleWrapper, "setScaleFactor", inputScale)
+                    } else {
+                        runCatching {
+                            XposedHelpers.callMethod(param.args[0], "setScaleFactor", 1.0f)
+                        }
                     }
                 }
             }
