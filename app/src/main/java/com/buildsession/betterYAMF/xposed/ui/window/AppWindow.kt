@@ -1342,7 +1342,7 @@ class AppWindow(
         }
     }
 
-    private fun updateTask(taskInfo: ActivityManager.RunningTaskInfo) {
+    private fun updateTask(taskInfo: android.app.TaskInfo) {
         // Keep the hosted root task fixed. A secondary task on the same
         // virtual display (document picker, chooser, share sheet...) must not
         // steal ownership of the window or its cleanup/controller state.

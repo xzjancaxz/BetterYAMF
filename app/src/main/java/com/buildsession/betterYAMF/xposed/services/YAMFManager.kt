@@ -372,7 +372,8 @@ object YAMFManager : IYAMFManager.Stub() {
         if (userId < 0) return false
         if (component.packageName.isBlank() || component.className.isBlank()) return false
         return runCatching {
-            Instances.iPackageManager.getActivityInfoCompat(component, 0, userId) != null
+            (Instances.iPackageManager as IPackageManagerHidden)
+                .getActivityInfoCompat(component, 0, userId) != null
         }.getOrDefault(false)
     }
 

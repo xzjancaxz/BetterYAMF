@@ -483,7 +483,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         if (includeApp) {
             runCatching {
                 app.packageManager.getPackageInfo(BuildConfig.APPLICATION_ID, 0)
-                    .applicationInfo.uid
+                    .applicationInfo?.uid
             }.getOrNull()?.let(allowed::add)
         }
         return allowed
