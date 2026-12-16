@@ -42,6 +42,13 @@ jobs:
           set -o pipefail
           ./gradlew --no-daemon assembleDebug 2>&1 | tee build.log
 
+      - name: Upload build log when it fails
+        if: steps.build.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_number }}
+          path: build.log
+
       - name: Fail the job if the build failed
         if: steps.build.outcome == 'failure'
         run: exit 1
