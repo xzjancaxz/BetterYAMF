@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -195,6 +196,7 @@ class SidebarService : Service() {
                 orientation = newOrientation
                 binding.root.post { applyStoredPosition() }
             }
+            applyGestureExclusion()
         }
     }
 
@@ -347,6 +349,22 @@ class SidebarService : Service() {
         runCatching { windowManager.updateViewLayout(binding.root, params) }
         applyMirror()
         binding.root.alpha = 1f
+        applyGestureExclusion()
+    }
+
+    /**
+     * The bar sits on the screen edge, exactly where the system back gesture
+     * lives. Exclude this small bar from that gesture so swiping inward can
+     * open the sidebar instead of being stolen by SystemUI.
+     */
+    private fun applyGestureExclusion() {
+        if (!this::binding.isInitialized || !barAttached) return
+        val w = binding.root.width
+        val h = binding.root.height
+        if (w <= 0 || h <= 0) return
+        runCatching {
+            binding.root.setSystemGestureExclusionRects(listOf(Rect(0, 0, w, h)))
+        }
     }
 
     private fun applyMirror() {
