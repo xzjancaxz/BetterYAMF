@@ -29,7 +29,7 @@ class BootReceiver : BroadcastReceiver() {
             override fun run() {
                 val json = runCatching { YAMFManagerProxy.configJson }.getOrNull()
                 if (json.isNullOrBlank() || json == "{}") {
-                    if (attempts++ < 20) {
+                    if (attempts++ < 10) {
                         handler.postDelayed(this, 500L)
                     } else {
                         pending.finish()

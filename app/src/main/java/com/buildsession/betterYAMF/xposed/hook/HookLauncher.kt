@@ -241,6 +241,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 if (token != null) {
                     bridgeToken = token
                     bridgeAttempts = 0
+                    log(TAG, "Launcher bridge connected")
                     runCatching { requestLauncherConfig(app, force = true) }
                         .onFailure { log(TAG, "bridge config request failed", it) }
                 } else {
@@ -656,6 +657,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         hookTransientTaskbarEnabled =
             intent.getBooleanExtra(EXTRA_HOOK_TRANSIENT_TASKBAR, false)
         configReceived = true
+        log(TAG, "Launcher config applied")
         val lpparam = currentLpparam
         if (lpparam != null) {
             if (hookTaskbarEnabled && !taskbarHookInstalled) {

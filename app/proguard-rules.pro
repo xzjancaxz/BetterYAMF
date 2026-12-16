@@ -1,14 +1,18 @@
--keep class com.mja.reyamf.** { *; }
--keep class com.android.dx.** { *; }
-# Keep ByteBuddy utility dispatcher annotations
--keep @interface net.bytebuddy.utility.dispatcher.JavaDispatcher$Proxied
+# BetterYAMF is an Xposed/LSPosed module loaded by the framework and launcher
+# processes. Keep the module package, its AIDL stubs/proxies, Hilt/Room
+# generated classes, Gson models and third-party reflection helpers intact.
+-keep class com.buildsession.betterYAMF.** { *; }
+-keep class com.qauxv.** { *; }
+-keep class rikka.** { *; }
+-keep class com.github.kyuubiran.** { *; }
+-keep class de.robv.android.xposed.** { *; }
+-keep class dev.rikka.** { *; }
 
-# Keep all dispatchers (you might as well keep all utility dispatcher classes)
--keep class net.bytebuddy.utility.dispatcher.** { *; }
-
-# Keep TypeDescription dispatcher
--keep class net.bytebuddy.description.type.TypeDescription$ForLoadedType$Dispatcher { *; }
-
--keepclassmembers class com.android.dx.dex.cf.CfTranslator { public static *** translate(...); }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions,SourceFile,LineNumberTable
+-keepclassmembers class * {
+    @androidx.room.** <fields>;
+}
+-keepclassmembers enum * { *; }
+-keep class * extends android.content.ContentProvider { *; }
 -dontwarn edu.umd.cs.findbugs.annotations.SuppressFBWarnings
 -dontwarn javax.annotation.Nonnull
