@@ -111,7 +111,9 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.toDrawable
 
 
-@SuppressLint("ClickableViewAccessibility", "SetTextI18n")
+// Reflection to InputEvent.setDisplayId is required to inject the Back key
+// into the YAMF virtual display; the public API has no displayId setter.
+@SuppressLint("ClickableViewAccessibility", "SetTextI18n", "BlockedPrivateApi")
 class AppWindow(
     val context: Context,
     private val flags: Int,
