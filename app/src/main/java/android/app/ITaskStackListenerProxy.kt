@@ -59,9 +59,9 @@ object ITaskStackListenerProxy {
             }
 
             override fun onTaskRemoved(taskId: Int) {
-                // Some ROMs deliver only onTaskRemoved, normalize it to the same teardown path.
+                // Some ROMs deliver only onTaskRemoved, normalize it exactly once
+                // to the same teardown path (dispatching twice closed twice).
                 runCatching { intercept(arrayOf(taskId), removalStartedMethod) }
-                runCatching { intercept(arrayOf(taskId), removedMethod) }
             }
         }
     }

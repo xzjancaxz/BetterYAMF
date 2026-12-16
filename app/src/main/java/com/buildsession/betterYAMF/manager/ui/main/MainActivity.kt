@@ -13,6 +13,7 @@ import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
@@ -43,7 +44,21 @@ class MainActivity : AppCompatActivity() {
     private var _binding: ActivityMainBinding? = null
     private val binding get() = _binding
     lateinit var config: Config
-    private val CODE_DRAW_OVER_OTHER_APP_PERMISSION = 2084
+
+    private val overlayPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        // The Settings page usually returns RESULT_CANCELED even after the
+        // user grants "Display over other apps"; check the real permission.
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(
+                this,
+                "Draw over other app permission not available. Closing the application",
+                Toast.LENGTH_SHORT
+            ).show()
+            finish()
+        }
+    }
 
     companion object {
         const val TAG = "reYAMF_MainActivity"
@@ -81,8 +96,15 @@ class MainActivity : AppCompatActivity() {
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")
             )
-            startActivityForResult(intent, CODE_DRAW_OVER_OTHER_APP_PERMISSION)
-        } else {}
+            runCatching { overlayPermissionLauncher.launch(intent) }.onFailure {
+                Toast.makeText(
+                    this,
+                    "Draw over other app permission not available. Closing the application",
+                    Toast.LENGTH_SHORT
+                ).show()
+                finish()
+            }
+        }
     }
 
     private fun initUi() {
@@ -267,24 +289,6 @@ class MainActivity : AppCompatActivity() {
                 true
             }
             else -> false
-        }
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == CODE_DRAW_OVER_OTHER_APP_PERMISSION) {
-            if (resultCode == RESULT_OK) {
-                //startService(Intent(this, SidebarUserSpace::class.java))
-            } else {
-                Toast.makeText(
-                    this,
-                    "Draw over other app permission not available. Closing the application",
-                    Toast.LENGTH_SHORT
-                ).show()
-
-                finish()
-            }
-        } else {
-            super.onActivityResult(requestCode, resultCode, data)
         }
     }
 

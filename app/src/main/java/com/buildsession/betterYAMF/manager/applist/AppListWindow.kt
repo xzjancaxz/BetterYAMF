@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
 import android.os.IBinder
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
@@ -74,6 +75,12 @@ class AppListWindow :  LifecycleService() {
     override fun onCreate() {
         super.onCreate()
 
+        if (!Settings.canDrawOverlays(this)) {
+            Log.w(TAG, "AppListWindow: overlay permission missing")
+            stopSelf()
+            return
+        }
+
         val themedContext = ContextThemeWrapper(this, R.style.Theme_Reyamf)
         val inflater = LayoutInflater.from(themedContext)
         binding = WindowAppListBinding.inflate(inflater)
@@ -107,7 +114,11 @@ class AppListWindow :  LifecycleService() {
             }
 
             windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-            windowManager.addView(binding.root, params)
+            runCatching { windowManager.addView(binding.root, params) }.onFailure { error ->
+                Log.w(TAG, "AppListWindow: unable to add window", error)
+                stopSelf()
+                return
+            }
         }
 
         binding.root.setOnClickListener {
@@ -278,7 +289,9 @@ class AppListWindow :  LifecycleService() {
 
     override fun onDestroy() {
         searchJob?.cancel()
-        windowManager.removeView(binding.root)
+        if (this::binding.isInitialized && this::windowManager.isInitialized) {
+            runCatching { windowManager.removeView(binding.root) }
+        }
         scope.cancel()
         super.onDestroy()
     }

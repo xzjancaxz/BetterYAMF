@@ -1064,6 +1064,9 @@ class AppWindow(
             // on purpose (fullscreen button / swipe down).
             var closingTaskId = 0
             if (!preserveHostedTaskOnDestroy) {
+                // Only remove the fixed hosted task. If it is already gone,
+                // never guess and delete another task that happens to be on
+                // this display.
                 val hostedTaskId = findHostedTask()?.taskId ?: 0
                 if (hostedTaskId > 0) {
                     closingTaskId = hostedTaskId
@@ -1340,7 +1343,9 @@ class AppWindow(
     }
 
     private fun updateTask(taskInfo: ActivityManager.RunningTaskInfo) {
-        currentTaskId = taskInfo.taskId
+        // Keep the hosted root task fixed. A secondary task on the same
+        // virtual display (document picker, chooser, share sheet...) must not
+        // steal ownership of the window or its cleanup/controller state.
         val topActivity = taskInfo.topActivity ?: taskInfo.baseActivity ?: return
         val taskDescription = taskInfo.taskDescription
         val backgroundColor = taskDescription?.backgroundColor ?: Color.TRANSPARENT
@@ -1418,15 +1423,24 @@ class AppWindow(
             return
         }
         val taskDisplayId = runCatching { taskInfo.getObject("displayId") as Int }.getOrDefault(-1)
-        if (taskDisplayId == displayId) {
-            if (isHomeTask(taskInfo)) {
-                onDestroy()
-                return
-            }
-
-            hostedTaskValidationToken++
-            updateTask(taskInfo)
+        if (taskDisplayId != displayId) return
+        if (isHomeTask(taskInfo)) {
+            // The launcher/home becoming visible on our virtual display means
+            // the hosted task is gone; the validation/watchdog tear down the
+            // window if no non-home task remains.
+            scheduleHostedTaskValidation(150L)
+            return
         }
+        // Bind the original hosted task when it is not known yet (fresh
+        // launch) or after it disappeared. Never replace a live hosted task
+        // with a secondary task on the same display.
+        if (currentTaskId <= 0 || !hostedTaskExists(currentTaskId)) {
+            currentTaskId = taskInfo.taskId
+        }
+        if (taskInfo.taskId != currentTaskId) return
+
+        hostedTaskValidationToken++
+        updateTask(taskInfo)
     }
 
     fun onTaskDescriptionChanged(taskInfo: ActivityManager.RunningTaskInfo) {
@@ -1436,17 +1450,46 @@ class AppWindow(
             return
         }
         val taskDisplayId = runCatching { taskInfo.getObject("displayId") as Int }.getOrDefault(-1)
-        if (taskDisplayId == displayId) {
-            if(!taskInfo.isVisible){
-                return
-            }
+        if (taskDisplayId != displayId || !taskInfo.isVisible) return
+        if (isHomeTask(taskInfo)) return
+        if (currentTaskId <= 0 || !hostedTaskExists(currentTaskId)) {
+            currentTaskId = taskInfo.taskId
+        }
+        if (taskInfo.taskId != currentTaskId) return
+        updateTask(taskInfo)
+    }
 
-            if (isHomeTask(taskInfo)) {
+    /**
+     * Called by YAMFManager's task stack listener when a task is removed.
+     * A secondary task disappearing must not close the window; the window is
+     * torn down only when no non-home task remains on its display. onDestroy
+     * only removes the fixed hosted task id, never a fallback task.
+     */
+    fun onHostedTaskRemoval(taskId: Int, removedDisplayId: Int) {
+        if (isDestroyed) return
+        if (config.windowMode == 1) {
+            if (taskId == currentTaskId) onDestroy()
+            return
+        }
+        if (removedDisplayId > 0 && removedDisplayId != displayId) return
+        val live = liveHostedTasks()
+        if (live.isEmpty()) {
+            // Only a removal on this display or of the fixed hosted task can
+            // end the window immediately. An unqualified removal from another
+            // display (the int-only callback) lets the validation watchdog
+            // decide after the normal grace period.
+            if (removedDisplayId == displayId || taskId == currentTaskId) {
                 onDestroy()
-                return
+            } else if (removedDisplayId <= 0) {
+                scheduleHostedTaskValidation(250L)
             }
-            
-            updateTask(taskInfo)
+            return
+        }
+        if (taskId == currentTaskId || currentTaskId <= 0 ||
+            live.none { it.taskId == currentTaskId }) {
+            val next = live.first()
+            currentTaskId = next.taskId
+            updateTask(next)
         }
     }
 
@@ -1469,9 +1512,16 @@ class AppWindow(
             delay(delayMs)
             repeat(3) { pass ->
                 if (isDestroyed || token != hostedTaskValidationToken) return@launch
-                val hostedTask = findHostedTask()
-                if (hostedTask != null) {
-                    currentTaskId = hostedTask.taskId
+                val live = liveHostedTasks()
+                val fixed = if (currentTaskId > 0) live.firstOrNull { it.taskId == currentTaskId } else null
+                if (fixed != null) {
+                    updateTask(fixed)
+                    return@launch
+                }
+                if (live.isNotEmpty()) {
+                    val next = live.first()
+                    currentTaskId = next.taskId
+                    updateTask(next)
                     return@launch
                 }
                 if (pass < 2) delay(350L)
@@ -1489,8 +1539,18 @@ class AppWindow(
             delay(2500L)
             var emptyChecks = 0
             while (!isDestroyed) {
-                val hostedTask = findHostedTask()
-                if (hostedTask == null) {
+                val live = liveHostedTasks()
+                val fixed = if (currentTaskId > 0) live.firstOrNull { it.taskId == currentTaskId } else null
+                if (fixed != null) {
+                    emptyChecks = 0
+                    delay(1200L)
+                } else if (live.isNotEmpty()) {
+                    val next = live.first()
+                    currentTaskId = next.taskId
+                    updateTask(next)
+                    emptyChecks = 0
+                    delay(1200L)
+                } else {
                     // A cold app can need a few seconds to create its task.
                     // Destroying the window earlier made slow apps look like
                     // they never opened.
@@ -1502,23 +1562,33 @@ class AppWindow(
                         }
                     }
                     delay(500L)
-                } else {
-                    currentTaskId = hostedTask.taskId
-                    emptyChecks = 0
-                    delay(1200L)
                 }
             }
         }
     }
 
-    private fun findHostedTask(): ActivityTaskManager.RootTaskInfo? = runCatching {
+    private fun liveHostedTasks(): List<ActivityTaskManager.RootTaskInfo> = runCatching {
         Instances.activityTaskManager.getAllRootTaskInfosOnDisplay(displayId)
-            .firstOrNull { task ->
+            .filter { task ->
                 task.taskId > 0 && task.numActivities > 0 &&
                     (task.topActivity != null || task.baseActivity != null) &&
                     !isHomeTask(task)
             }
-    }.getOrNull()
+    }.getOrDefault(emptyList())
+
+    private fun hostedTaskExists(taskId: Int): Boolean {
+        if (taskId <= 0) return false
+        return runCatching {
+            Instances.activityTaskManager.getAllRootTaskInfosOnDisplay(displayId)
+                .any { it.taskId == taskId }
+        }.getOrDefault(false)
+    }
+
+    private fun findHostedTask(): ActivityTaskManager.RootTaskInfo? {
+        val fixedId = currentTaskId
+        if (fixedId <= 0) return null
+        return liveHostedTasks().firstOrNull { it.taskId == fixedId }
+    }
 
     // ---------------------------------------------------------------------------
     // Orientation: the virtual display rotation is frozen, the display size is
@@ -2596,12 +2666,14 @@ class AppWindow(
 
     private fun sendBackKeyToHostedWindow() {
         if (isDestroyed || isPinned || displayId < 0) return
-        YAMFManager.markSyntheticBack(displayId)
+        val hostedTaskId = currentTaskId
+        YAMFManager.markSyntheticBack(displayId, hostedTaskId)
         val now = SystemClock.uptimeMillis()
         val events = arrayOf(
             KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0),
             KeyEvent(now, now + 30L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0)
         )
+        var injectedAll = true
         for (event in events) {
             try {
                 val applied = setInputDisplayId?.let { method ->
@@ -2610,11 +2682,21 @@ class AppWindow(
                 if (!applied) {
                     runCatching { XposedHelpers.callMethod(event, "setDisplayId", displayId) }
                 }
-                Instances.inputManager.injectInputEvent(event, 0)
+                val injected = runCatching {
+                    Instances.inputManager.injectInputEvent(event, 0)
+                }.getOrDefault(false)
+                if (!injected) {
+                    injectedAll = false
+                    break
+                }
             } catch (error: Throwable) {
                 Log.e(TAG, "Unable to send back key to display $displayId", error)
+                injectedAll = false
                 break
             }
+        }
+        if (!injectedAll) {
+            YAMFManager.clearSyntheticBack(displayId, hostedTaskId)
         }
     }
 

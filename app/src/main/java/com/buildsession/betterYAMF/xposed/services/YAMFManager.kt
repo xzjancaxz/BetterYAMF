@@ -15,6 +15,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -45,7 +46,6 @@ import com.buildsession.betterYAMF.xposed.utils.dpToPx
 import com.buildsession.betterYAMF.xposed.utils.getActivityInfoCompat
 import com.buildsession.betterYAMF.xposed.utils.getTopRootTask
 import com.buildsession.betterYAMF.xposed.utils.log
-import com.buildsession.betterYAMF.xposed.utils.registerReceiver
 import com.buildsession.betterYAMF.xposed.utils.startAuto
 import com.qauxv.ui.CommonContextWrapper
 import de.robv.android.xposed.XposedHelpers
@@ -58,34 +58,70 @@ import java.util.concurrent.atomic.AtomicInteger
 
 
 object YAMFManager : IYAMFManager.Stub() {
-    @Volatile
-    private var lastSyntheticBackDisplayId: Int = -1
+    private data class SyntheticBackMark(
+        val displayId: Int,
+        val taskId: Int,
+        val timestamp: Long
+    )
 
-    @Volatile
-    private var lastSyntheticBackUptime: Long = 0L
+    private val syntheticBackMarks =
+        ConcurrentHashMap<Int, SyntheticBackMark>()
 
-    /** Remember that the floating-window Back button injected a synthetic back
-     *  key on [displayId]; used to stop a root activity finish from closing the
-     *  hosted app when there is no more in-app history. */
-    fun markSyntheticBack(displayId: Int) {
-        lastSyntheticBackDisplayId = displayId
-        lastSyntheticBackUptime = SystemClock.uptimeMillis()
+    /**
+     * Marks a synthetic Back key injected by the floating window on
+     * [displayId] for [taskId]. The marker is per display and consumed by the
+     * first matching finish attempt, so two windows cannot interfere and a
+     * later legitimate finish is not cancelled by a stale global flag.
+     */
+    fun markSyntheticBack(displayId: Int, taskId: Int = -1) {
+        if (displayId <= 0) return
+        syntheticBackMarks[displayId] = SyntheticBackMark(
+            displayId = displayId,
+            taskId = taskId,
+            timestamp = SystemClock.uptimeMillis()
+        )
     }
 
-    fun isRecentSyntheticBackForDisplay(displayId: Int, windowMs: Long = 3000L): Boolean {
+    fun clearSyntheticBack(displayId: Int, taskId: Int = -1) {
+        if (displayId <= 0) return
+        syntheticBackMarks.computeIfPresent(displayId) { _, mark ->
+            if (taskId <= 0 || mark.taskId == taskId) null else mark
+        }
+    }
+
+    /**
+     * Consumes a recent synthetic back marker for [displayId]/[taskId].
+     * Returns true only on the first eligible finish attempt inside the short
+     * correlation window. Cancelling a root close without in-app history is
+     * then decided by the caller.
+     */
+    fun consumeSyntheticBackForRoot(
+        displayId: Int,
+        taskId: Int,
+        windowMs: Long = 750L
+    ): Boolean {
         if (displayId <= 0) return false
         val now = SystemClock.uptimeMillis()
-        return lastSyntheticBackDisplayId == displayId &&
-            now >= lastSyntheticBackUptime &&
-            now - lastSyntheticBackUptime <= windowMs
+        var matched = false
+        syntheticBackMarks.computeIfPresent(displayId) { _, mark ->
+            val fresh = now >= mark.timestamp && now - mark.timestamp <= windowMs
+            val taskMatches = mark.taskId <= 0 || taskId <= 0 || mark.taskId == taskId
+            if (fresh && taskMatches) {
+                matched = true
+                null
+            } else if (!fresh) {
+                null
+            } else {
+                mark
+            }
+        }
+        return matched
     }
 
     private const val TAG = "BetterYAMFManager"
 
     const val ACTION_GET_LAUNCHER_CONFIG = "com.buildsession.betterYAMF.ACTION_GET_LAUNCHER_CONFIG"
     const val ACTION_OPEN_APP = "com.buildsession.betterYAMF.action.OPEN_APP"
-    private const val ACTION_CURRENT_TO_WINDOW = "com.buildsession.betterYAMF.action.CURRENT_TO_WINDOW"
-    private const val ACTION_OPEN_APP_LIST = "com.buildsession.betterYAMF.action.OPEN_APP_LIST"
     const val ACTION_OPEN_IN_YAMF = "com.buildsession.betterYAMF.ACTION_OPEN_IN_YAMF"
 
     const val EXTRA_COMPONENT_NAME = "componentName"
@@ -225,11 +261,10 @@ object YAMFManager : IYAMFManager.Stub() {
                         smoothConvertingTasks.remove(taskId)
                         // 过滤：只有当被移除的任务 ID 确实属于某个小窗时才触发销
                         activeWindows.values.toList().forEach { window ->
-                            if (window.currentTaskId == taskId ||
-                                (removedDisplayId > 0 && window.displayId == removedDisplayId)) {
-                                window.onDestroy()
-                            } else {
-                                window.scheduleHostedTaskValidation(250L)
+                            runCatching {
+                                window.onHostedTaskRemoval(taskId, removedDisplayId)
+                            }.onFailure {
+                                log(TAG, "onHostedTaskRemoval failed for task $taskId", it)
                             }
                         }
                     }
@@ -242,49 +277,37 @@ object YAMFManager : IYAMFManager.Stub() {
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun systemReady() {
         Instances.init(activityManagerService)
-        systemContext.registerReceiver(ACTION_OPEN_IN_YAMF, OpenInYAMFBroadcastReceiver)
-        registerAppListInvalidation()
-        registerUnlockWatcher()
-        systemContext.registerReceiver(ACTION_CURRENT_TO_WINDOW) { _, _ ->
-            currentToWindow()
+        registerTrustedReceiver(
+            ACTION_OPEN_IN_YAMF,
+            allowApp = true,
+            allowLaunchers = true
+        ) { _, intent ->
+            handleOpenInYamfIntent(intent)
         }
-        systemContext.registerReceiver(ACTION_OPEN_APP_LIST) { _, _ ->
-            val componentName = ComponentName("com.buildsession.betterYAMF", "com.buildsession.betterYAMF.manager.applist.AppListWindow")
-            val intent = Intent().setComponent(componentName)
-            AndroidAppHelper.currentApplication().startService(intent)
-        }
-        systemContext.registerReceiver(ACTION_OPEN_APP) { _, intent ->
-            val componentName = intent.getParcelableExtra<ComponentName>(EXTRA_COMPONENT_NAME)
-                ?: return@registerReceiver
+        registerTrustedReceiver(
+            ACTION_OPEN_APP,
+            allowApp = false,
+            allowLaunchers = true
+        ) { _, intent ->
+            val componentName = intent.getParcelableExtra(
+                EXTRA_COMPONENT_NAME, ComponentName::class.java
+            ) ?: return@registerTrustedReceiver
             val userId = intent.getIntExtra(EXTRA_USER_ID, 0)
+            if (!isLaunchableComponent(componentName, userId)) {
+                log(TAG, "Rejected OPEN_APP for invalid component $componentName user $userId")
+                return@registerTrustedReceiver
+            }
             createWindow(StartCmd(componentName = componentName, userId = userId))
         }
-        systemContext.registerReceiver(ACTION_GET_LAUNCHER_CONFIG) { _, intent ->
-            val payload = Intent(HookLauncher.ACTION_RECEIVE_LAUNCHER_CONFIG).apply {
-                putExtra(HookLauncher.EXTRA_HOOK_RECENT, config.hookLauncher.hookRecents)
-                putExtra(HookLauncher.EXTRA_WINDOW_WIDTH, config.defaultWindowWidth)
-                putExtra(HookLauncher.EXTRA_WINDOW_HEIGHT, config.defaultWindowHeight)
-                putExtra(HookLauncher.EXTRA_HOOK_TASKBAR, config.hookLauncher.hookTaskbar)
-                putExtra(HookLauncher.EXTRA_HOOK_POPUP, config.hookLauncher.hookPopup)
-                putExtra(HookLauncher.EXTRA_HOOK_TRANSIENT_TASKBAR, config.hookLauncher.hookTransientTaskbar)
-                putExtra(HookLauncher.EXTRA_DROP_CORNER, config.dropCorner)
-                putExtra(HookLauncher.EXTRA_GESTURE_UP, config.gestureUpPercent)
-                putExtra(HookLauncher.EXTRA_GESTURE_SIDE, config.gestureSidePercent)
-            }
-
-            // Reply to whoever asked, but also to the launchers: the app pulls a
-            // refresh after changing a setting and it used to answer only to
-            // itself, so the launcher kept the values from boot.
-            val targets = mutableListOf<String>()
-            intent.getStringExtra("sender")?.let(targets::add)
-            targets += LAUNCHER_PACKAGES
-            targets.distinct().forEach { pkg ->
-                val delivery = Intent(payload).apply { `package` = pkg }
-                runCatching {
-                    ActivityManagerApis.broadcastIntent(delivery, 0)
-                }.onFailure { log(TAG, "config broadcast failed for $pkg", it) }
-            }
+        registerTrustedReceiver(
+            ACTION_GET_LAUNCHER_CONFIG,
+            allowApp = false,
+            allowLaunchers = true
+        ) { _, _ ->
+            broadcastLauncherConfig()
         }
+        registerAppListInvalidation()
+        registerUnlockWatcher()
 
         configFile.createNewFile()
         config = runCatching {
@@ -300,6 +323,140 @@ object YAMFManager : IYAMFManager.Stub() {
                 .onFailure { log(TAG, "unable to persist migrated config", it) }
         }
         // log(TAG, "config: $config")
+    }
+
+    private fun senderUid(receiver: BroadcastReceiver): Int =
+        if (Build.VERSION.SDK_INT >= 34) receiver.sentFromUid else -1
+
+    private fun isTrustedSender(
+        receiver: BroadcastReceiver,
+        allowApp: Boolean,
+        allowLaunchers: Boolean
+    ): Boolean {
+        val uid = senderUid(receiver)
+        // 0 and SYSTEM_UID are trusted system identities (system_server,
+        // PendingIntent delivery); arbitrary apps cannot obtain them.
+        if (uid == Process.SYSTEM_UID || uid == 0) return true
+        if (uid <= 0) return false
+        val packages = runCatching {
+            Instances.systemContext.packageManager.getPackagesForUid(uid)
+        }.getOrNull() ?: return false
+        if (allowApp && packages.contains(BuildConfig.APPLICATION_ID)) return true
+        if (allowLaunchers && packages.any { it in LAUNCHER_PACKAGES }) return true
+        return false
+    }
+
+    private fun registerTrustedReceiver(
+        action: String,
+        allowApp: Boolean,
+        allowLaunchers: Boolean,
+        handler: (Context, Intent) -> Unit
+    ) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent == null) return
+                if (!isTrustedSender(this, allowApp, allowLaunchers)) {
+                    log(TAG, "Ignored $action from untrusted uid ${senderUid(this)}")
+                    return
+                }
+                runCatching { handler(context ?: Instances.systemContext, intent) }
+                    .onFailure { log(TAG, "Receiver $action failed", it) }
+            }
+        }
+        runCatching {
+            systemContext.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_EXPORTED)
+        }.onFailure { log(TAG, "Unable to register receiver for $action", it) }
+    }
+
+    private fun isLaunchableComponent(component: ComponentName, userId: Int): Boolean {
+        if (userId < 0) return false
+        if (component.packageName.isBlank() || component.className.isBlank()) return false
+        return runCatching {
+            Instances.iPackageManager.getActivityInfoCompat(component, 0, userId) != null
+        }.getOrDefault(false)
+    }
+
+    private fun launcherConfigPayload(): Intent =
+        Intent(HookLauncher.ACTION_RECEIVE_LAUNCHER_CONFIG).apply {
+            putExtra(HookLauncher.EXTRA_HOOK_RECENT, config.hookLauncher.hookRecents)
+            putExtra(HookLauncher.EXTRA_WINDOW_WIDTH, config.defaultWindowWidth)
+            putExtra(HookLauncher.EXTRA_WINDOW_HEIGHT, config.defaultWindowHeight)
+            putExtra(HookLauncher.EXTRA_HOOK_TASKBAR, config.hookLauncher.hookTaskbar)
+            putExtra(HookLauncher.EXTRA_HOOK_POPUP, config.hookLauncher.hookPopup)
+            putExtra(HookLauncher.EXTRA_HOOK_TRANSIENT_TASKBAR, config.hookLauncher.hookTransientTaskbar)
+            putExtra(HookLauncher.EXTRA_DROP_CORNER, config.dropCorner)
+            putExtra(HookLauncher.EXTRA_GESTURE_UP, config.gestureUpPercent)
+            putExtra(HookLauncher.EXTRA_GESTURE_SIDE, config.gestureSidePercent)
+        }
+
+    private fun broadcastLauncherConfig() {
+        val payload = launcherConfigPayload()
+        LAUNCHER_PACKAGES.distinct().forEach { pkg ->
+            val delivery = Intent(payload).apply { `package` = pkg }
+            runCatching {
+                ActivityManagerApis.broadcastIntent(delivery, 0)
+            }.onFailure { log(TAG, "config broadcast failed for $pkg", it) }
+        }
+    }
+
+    private fun handleOpenInYamfIntent(intent: Intent) {
+        val taskId = intent.getIntExtra(EXTRA_TASK_ID, 0)
+        val componentName = intent.getParcelableExtra(
+            EXTRA_COMPONENT_NAME, ComponentName::class.java
+        )
+        val userId = intent.getIntExtra(EXTRA_USER_ID, 0)
+        val source = intent.getIntExtra(EXTRA_SOURCE, SOURCE_UNSPECIFIED)
+        if (taskId < 0 || userId < 0 || source !in SOURCE_UNSPECIFIED..SOURCE_GESTURE) {
+            log(TAG, "Rejected OPEN_IN_YAMF with invalid extras (task=$taskId user=$userId source=$source)")
+            return
+        }
+        if (componentName == null && taskId <= 0) {
+            log(TAG, "Rejected OPEN_IN_YAMF without component or task")
+            return
+        }
+        if (componentName != null && !isLaunchableComponent(componentName, userId)) {
+            log(TAG, "Rejected OPEN_IN_YAMF for invalid component $componentName user $userId")
+            return
+        }
+
+        if (source == SOURCE_RECENT) {
+            // Opening from the overview: the launcher still holds the task on its
+            // recents leash, and moving it right away leaves the virtual display
+            // black. We must:
+            // 1. Force the launcher out of OVERVIEW (broadcast to launcher process)
+            // 2. Press home as a belt-and-braces fallback
+            // 3. Resume the task so it has a live surface to render
+            // 4. Wait for the launcher to settle before the freeform switch
+            // Send through "android" so system_server redistributes to every
+            // registered launcher, mirroring how the config broadcast flows.
+            // Addressed to the launchers themselves: sending it to "android"
+            // meant the receiver never fired, so this was a no-op.
+            LAUNCHER_PACKAGES.forEach { pkg ->
+                runCatching {
+                    ActivityManagerApis.broadcastIntent(
+                        Intent(HookLauncher.ACTION_FORCE_LAUNCHER_NORMAL).apply { `package` = pkg },
+                        0
+                    )
+                }
+            }
+            pressHomeKey()
+            runCatching {
+                Instances.activityManager.moveTaskToFront(taskId, 0)
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                createWindow(StartCmd(componentName, userId, taskId, false))
+            }, 800)
+        } else if (source == SOURCE_GESTURE) {
+            // The launcher keeps its task carousel open on builds where the
+            // state classes are not reachable from the gesture hook. Going home
+            // first, while the main display still has focus, closes the carousel.
+            pressHomeKey()
+            createWindowWhenMainDisplaySettled(
+                StartCmd(componentName, userId, taskId, true)
+            )
+        } else {
+            createWindow(StartCmd(componentName, userId, taskId, false))
+        }
     }
 
     fun addWindow(id: Int, window: AppWindow) {
@@ -817,7 +974,7 @@ object YAMFManager : IYAMFManager.Stub() {
                         }
                     }, 600L)
                 }
-            }, IntentFilter(Intent.ACTION_USER_PRESENT), Context.RECEIVER_EXPORTED)
+            }, IntentFilter(Intent.ACTION_USER_PRESENT), Context.RECEIVER_NOT_EXPORTED)
         }.onFailure { log(TAG, "unlock watcher failed", it) }
     }
 
@@ -835,7 +992,7 @@ object YAMFManager : IYAMFManager.Stub() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     appListCache = null
                 }
-            }, filter, Context.RECEIVER_EXPORTED)
+            }, filter, Context.RECEIVER_NOT_EXPORTED)
         }.onFailure { log(TAG, "app list invalidation receiver failed", it) }
     }
 
@@ -955,52 +1112,4 @@ object YAMFManager : IYAMFManager.Stub() {
         pressHomeKeyPublic()
     }
 
-    private val OpenInYAMFBroadcastReceiver: BroadcastReceiver.(Context, Intent) -> Unit =
-        { _: Context, intent: Intent ->
-            val taskId = intent.getIntExtra(EXTRA_TASK_ID, 0)
-            val componentName =
-                intent.getParcelableExtra(EXTRA_COMPONENT_NAME, ComponentName::class.java)
-            val userId = intent.getIntExtra(EXTRA_USER_ID, 0)
-            val source = intent.getIntExtra(EXTRA_SOURCE, SOURCE_UNSPECIFIED)
-
-            if (source == SOURCE_RECENT) {
-                // Opening from the overview: the launcher still holds the task on its
-                // recents leash, and moving it right away leaves the virtual display
-                // black. We must:
-                // 1. Force the launcher out of OVERVIEW (broadcast to launcher process)
-                // 2. Press home as a belt-and-braces fallback
-                // 3. Resume the task so it has a live surface to render
-                // 4. Wait for the launcher to settle before the freeform switch
-                // Send through "android" so system_server redistributes to every
-                // registered launcher, mirroring how the config broadcast flows.
-                // Addressed to the launchers themselves: sending it to "android"
-                // meant the receiver never fired, so this was a no-op.
-                LAUNCHER_PACKAGES.forEach { pkg ->
-                    runCatching {
-                        ActivityManagerApis.broadcastIntent(
-                            Intent(HookLauncher.ACTION_FORCE_LAUNCHER_NORMAL).apply { `package` = pkg },
-                            0
-                        )
-                    }
-                }
-                pressHomeKey()
-                runCatching {
-                    Instances.activityManager.moveTaskToFront(taskId, 0)
-                }
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    createWindow(StartCmd(componentName, userId, taskId, false))
-                }, 800)
-            } else if (source == SOURCE_GESTURE) {
-                // The launcher keeps its task carousel open on builds where the
-                // state classes are not reachable from the gesture hook. Going home
-                // first, while the main display still has focus, closes the carousel.
-                pressHomeKey()
-                createWindowWhenMainDisplaySettled(
-                    StartCmd(componentName, userId, taskId, true)
-                )
-            } else {
-                createWindow(StartCmd(componentName, userId, taskId, false))
-            }
-        }
 }
-

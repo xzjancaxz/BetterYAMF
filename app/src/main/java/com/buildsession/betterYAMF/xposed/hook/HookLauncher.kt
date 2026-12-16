@@ -6,14 +6,18 @@ import android.app.ActivityManager
 import android.app.AndroidAppHelper
 import android.app.PendingIntent
 import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Resources
 import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Handler
 import android.os.Build
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.os.UserHandle
 import android.view.MotionEvent
@@ -46,6 +50,7 @@ import com.github.kyuubiran.ezxhelper.utils.loadClass
 import com.github.kyuubiran.ezxhelper.utils.loadClassOrNull
 import com.github.kyuubiran.ezxhelper.utils.newInstance
 import com.github.kyuubiran.ezxhelper.utils.paramCount
+import com.buildsession.betterYAMF.BuildConfig
 import com.buildsession.betterYAMF.R
 import com.buildsession.betterYAMF.xposed.services.YAMFManager
 import com.buildsession.betterYAMF.xposed.utils.dpToPx
@@ -82,6 +87,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     private var isRegistered = false
+    private var currentLauncherRef: java.lang.ref.WeakReference<Any>? = null
     private var configReceiverReady = false
     private var forceNormalReceiverReady = false
     private var hookRecentsEnabled = false
@@ -451,6 +457,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
             }.hookAfter {
                 if (!isRegistered) {
                     val activity = it.thisObject as Activity
+                    currentLauncherRef = java.lang.ref.WeakReference(activity)
                     val app = activity.application
                     runCatching {
                         ensureConfigReceiver(app)
@@ -463,13 +470,49 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }.onFailure { log(TAG, "Unable to hook Launcher.onCreate", it) }
     }
 
+    /**
+     * UIDs allowed to send a launcher broadcast. The module's own app sends
+     * configuration updates; system_server sends replies and force-normal
+     * events. Third-party apps are rejected by Binder sender UID.
+     */
+    private fun trustedLauncherSenderUids(
+        app: android.app.Application,
+        includeApp: Boolean
+    ): Set<Int> {
+        val allowed = mutableSetOf(Process.SYSTEM_UID, 0)
+        if (includeApp) {
+            runCatching {
+                app.packageManager.getPackageInfo(BuildConfig.APPLICATION_ID, 0)
+                    .applicationInfo.uid
+            }.getOrNull()?.let(allowed::add)
+        }
+        return allowed
+    }
+
+    private fun isTrustedSender(receiver: BroadcastReceiver, allowed: Set<Int>): Boolean {
+        // getSentFromUid() exists from Android 14 (API 34). On older releases
+        // keep the previous cross-process behaviour so the launcher hooks keep
+        // working; the device reference for this module is Android 14.
+        if (Build.VERSION.SDK_INT < 34) return true
+        return receiver.sentFromUid in allowed
+    }
+
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     private fun ensureConfigReceiver(app: android.app.Application) {
         if (configReceiverReady) return
         runCatching {
-            app.registerReceiver(ACTION_RECEIVE_LAUNCHER_CONFIG) { _, intent ->
-                if (intent != null) applyLauncherConfig(intent)
+            val allowed = trustedLauncherSenderUids(app, includeApp = true)
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (intent == null || !isTrustedSender(this, allowed)) return
+                    applyLauncherConfig(intent)
+                }
             }
+            app.registerReceiver(
+                receiver,
+                IntentFilter(ACTION_RECEIVE_LAUNCHER_CONFIG),
+                Context.RECEIVER_EXPORTED
+            )
             configReceiverReady = true
         }.onFailure { log(TAG, "config receiver failed", it) }
         if (!configReceiverReady) return
@@ -485,9 +528,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         if (!force && now - lastConfigRequestAt < 1500L) return
         lastConfigRequestAt = now
         runCatching {
-            app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG).apply {
-                putExtra("sender", app.packageName)
-            })
+            app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG))
         }.onFailure { log(TAG, "config request failed", it) }
     }
 
@@ -495,19 +536,30 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private fun ensureForceNormalReceiver(app: android.app.Application) {
         if (forceNormalReceiverReady) return
         runCatching {
-            app.registerReceiver(ACTION_FORCE_LAUNCHER_NORMAL) { _, _ ->
-                forceLauncherNormal(app)
+            val allowed = trustedLauncherSenderUids(app, includeApp = true)
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (intent == null || !isTrustedSender(this, allowed)) return
+                    val launcher = currentLauncherRef?.get() ?: return
+                    runCatching { forceLauncherNormal(launcher) }
+                        .onFailure { log(TAG, "forceLauncherNormal failed", it) }
+                }
             }
+            app.registerReceiver(
+                receiver,
+                IntentFilter(ACTION_FORCE_LAUNCHER_NORMAL),
+                Context.RECEIVER_EXPORTED
+            )
             forceNormalReceiverReady = true
         }.onFailure { log(TAG, "force-normal receiver failed", it) }
     }
 
     private fun applyLauncherConfig(intent: Intent) {
-        gestureWindowWidth = intent.getIntExtra(EXTRA_WINDOW_WIDTH, 280)
-        gestureWindowHeight = intent.getIntExtra(EXTRA_WINDOW_HEIGHT, 380)
-        dropCorner = intent.getIntExtra(EXTRA_DROP_CORNER, 0)
-        gestureUpPercent = intent.getIntExtra(EXTRA_GESTURE_UP, 20)
-        gestureSidePercent = intent.getIntExtra(EXTRA_GESTURE_SIDE, 35)
+        gestureWindowWidth = intent.getIntExtra(EXTRA_WINDOW_WIDTH, 280).coerceIn(100, 2000)
+        gestureWindowHeight = intent.getIntExtra(EXTRA_WINDOW_HEIGHT, 380).coerceIn(100, 4000)
+        dropCorner = intent.getIntExtra(EXTRA_DROP_CORNER, 0).coerceIn(0, 3)
+        gestureUpPercent = intent.getIntExtra(EXTRA_GESTURE_UP, 20).coerceIn(1, 100)
+        gestureSidePercent = intent.getIntExtra(EXTRA_GESTURE_SIDE, 35).coerceIn(1, 100)
         hookRecentsEnabled = intent.getBooleanExtra(EXTRA_HOOK_RECENT, false)
         hookPopupEnabled = intent.getBooleanExtra(EXTRA_HOOK_POPUP, false)
         hookTaskbarEnabled = intent.getBooleanExtra(EXTRA_HOOK_TASKBAR, false)

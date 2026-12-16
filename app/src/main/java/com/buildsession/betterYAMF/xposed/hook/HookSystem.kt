@@ -209,35 +209,38 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
 
         runCatching {
             // Apps like Settings set HIDE_NON_SYSTEM_OVERLAY_WINDOWS, which makes
-            // WMS hide every third-party overlay globally (including the sidebar)
-            // even when the app is running inside a YAMF virtual display. Ignore
-            // that flag only for windows hosted on a YAMF-managed display so the
-            // sidebar stays usable while a floating window is open; normal
-            // windows on the main display keep the security behaviour.
+            // WMS hide every third-party overlay globally, including the YAMF
+            // sidebar, while that app is visible (even on a virtual display).
+            // Keep the app's flag active so third-party overlays stay protected,
+            // and exempt only YAMF's own app overlay windows from being hidden.
             val windowStateClass = XposedHelpers.findClass(
                 "com.android.server.wm.WindowState",
                 lpparam.classLoader
             )
             XposedBridge.hookAllMethods(
                 windowStateClass,
-                "hideNonSystemOverlayWindowsWhenVisible",
+                "setForceHideNonSystemOverlayWindowIfNeeded",
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         runCatching {
+                            if (param.args.getOrNull(0) != true) return@runCatching
                             val windowState = param.thisObject ?: return@runCatching
-                            val displayId = XposedHelpers.callMethod(windowState, "getDisplayId") as? Int
-                                ?: return@runCatching
-                            if (displayId > 0 && YAMFManager.isManagedDisplay(displayId)) {
-                                param.result = false
+                            val owningPackage = XposedHelpers.callMethod(
+                                windowState, "getOwningPackage"
+                            ) as? String
+                            if (owningPackage == BuildConfig.APPLICATION_ID) {
+                                // Do not hide the sidebar/menu/app-list overlays
+                                // owned by BetterYAMF itself.
+                                param.args[0] = false
                             }
                         }.onFailure {
-                            log(TAG, "hideNonSystemOverlayWindowsWhenVisible hook failed", it)
+                            log(TAG, "setForceHideNonSystemOverlayWindowIfNeeded hook failed", it)
                         }
                     }
                 }
             )
         }.onFailure {
-            log(TAG, "Unable to hook WindowState.hideNonSystemOverlayWindowsWhenVisible", it)
+            log(TAG, "Unable to hook WindowState.setForceHideNonSystemOverlayWindowIfNeeded", it)
         }
 
         runCatching {
@@ -254,7 +257,10 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
                             val record = param.thisObject ?: return@runCatching
                             val displayId = XposedHelpers.callMethod(record, "getDisplayId") as? Int
                                 ?: return@runCatching
-                            if (!YAMFManager.isRecentSyntheticBackForDisplay(displayId)) {
+                            val taskId = runCatching {
+                                XposedHelpers.callMethod(record, "getRootTaskId") as? Int
+                            }.getOrNull() ?: -1
+                            if (!YAMFManager.consumeSyntheticBackForRoot(displayId, taskId)) {
                                 return@runCatching
                             }
                             val task = XposedHelpers.callMethod(record, "getTask")

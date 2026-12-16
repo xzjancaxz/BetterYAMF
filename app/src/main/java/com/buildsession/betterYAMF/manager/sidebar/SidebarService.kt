@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -33,6 +34,7 @@ import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService.Companion.
 import com.buildsession.betterYAMF.xposed.utils.dpToPx
 import com.buildsession.betterYAMF.xposed.utils.vibratePhone
 import com.buildsession.betterYAMF.common.model.Config as YAMFConfig
+import java.util.Locale
 
 /** Lets the menu service show the bar again without restarting the service. */
 object SidebarBarBridge {
@@ -71,13 +73,14 @@ class SidebarService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_APPLY_CONFIG && this::binding.isInitialized) {
-            config.sidebarWidth = intent.getIntExtra(EXTRA_WIDTH, config.sidebarWidth)
+            config.sidebarWidth =
+                intent.getIntExtra(EXTRA_WIDTH, config.sidebarWidth).coerceIn(1, 32)
             config.sidebarTransparency =
-                intent.getIntExtra(EXTRA_TRANSPARENCY, config.sidebarTransparency)
+                intent.getIntExtra(EXTRA_TRANSPARENCY, config.sidebarTransparency).coerceIn(0, 100)
             config.sidebarBarHeight =
-                intent.getIntExtra(EXTRA_BAR_HEIGHT, config.sidebarBarHeight)
+                intent.getIntExtra(EXTRA_BAR_HEIGHT, config.sidebarBarHeight).coerceIn(40, 200)
             config.sidebarOpenMode =
-                intent.getIntExtra(EXTRA_OPEN_MODE, config.sidebarOpenMode)
+                if (intent.getIntExtra(EXTRA_OPEN_MODE, config.sidebarOpenMode) == 1) 1 else 0
 
             colorString = sidebarColor(config.sidebarTransparency)
             binding.cvSideBar.setCardBackgroundColor(colorString.toColorInt())
@@ -108,13 +111,19 @@ class SidebarService : Service() {
         super.onDestroy()
     }
 
-    private fun sidebarColor(transparency: Int): String =
-        if (transparency == 100) {
-            "#AAAAAA"
-        } else {
-            val alpha = (transparency * 255 / 100)
-            "#${String.format("%02X", alpha)}AAAAAA"
-        }
+    private fun sidebarColor(transparency: Int): String {
+        val clamped = transparency.coerceIn(0, 100)
+        if (clamped == 100) return "#AAAAAA"
+        val alpha = (clamped * 255 / 100).coerceIn(0, 255)
+        return String.format(Locale.US, "#%02XAAAAAA", alpha)
+    }
+
+    private fun sanitizeConfig() {
+        config.sidebarWidth = config.sidebarWidth.coerceIn(1, 32)
+        config.sidebarTransparency = config.sidebarTransparency.coerceIn(0, 100)
+        config.sidebarBarHeight = config.sidebarBarHeight.coerceIn(40, 200)
+        config.sidebarOpenMode = if (config.sidebarOpenMode == 1) 1 else 0
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -131,6 +140,15 @@ class SidebarService : Service() {
         binding = SidebarLayoutBinding.inflate(inflater)
 
         config = gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java)
+        sanitizeConfig()
+
+        if (!Settings.canDrawOverlays(this)) {
+            Log.w("reYAMF", "SidebarService: overlay permission missing")
+            isServiceRunning = false
+            setServiceState(this, ServiceState.STOPPED)
+            stopSelf()
+            return
+        }
 
         params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -150,7 +168,13 @@ class SidebarService : Service() {
         // Stay invisible until the bar is on its edge, otherwise it flashes at
         // the left corner for a frame while the layout settles.
         binding.root.alpha = 0f
-        windowManager.addView(binding.root, params)
+        runCatching { windowManager.addView(binding.root, params) }.onFailure { error ->
+            Log.w("reYAMF", "SidebarService: unable to add bar window", error)
+            isServiceRunning = false
+            setServiceState(this, ServiceState.STOPPED)
+            stopSelf()
+            return
+        }
         barAttached = true
 
         orientation = if (isLandscape()) 1 else 0
@@ -310,6 +334,11 @@ class SidebarService : Service() {
                     config = it
                 }
             }
+            sanitizeConfig()
+            if (!Settings.canDrawOverlays(this)) {
+                stopSelf()
+                return@post
+            }
             colorString = sidebarColor(config.sidebarTransparency)
             binding.cvSideBar.setCardBackgroundColor(colorString.toColorInt())
             applyBarWidth()
@@ -319,7 +348,10 @@ class SidebarService : Service() {
                 binding.root.alpha = 0f
                 runCatching { windowManager.addView(binding.root, params) }
                     .onSuccess { barAttached = true }
-                    .onFailure { binding.root.alpha = 1f }
+                    .onFailure {
+                        binding.root.alpha = 1f
+                        Log.w("reYAMF", "SidebarService: unable to show bar again", it)
+                    }
             } else {
                 binding.root.visibility = View.VISIBLE
             }

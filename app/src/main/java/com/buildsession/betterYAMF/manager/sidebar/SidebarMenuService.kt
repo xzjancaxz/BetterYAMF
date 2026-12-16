@@ -9,6 +9,7 @@ import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.os.IBinder
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
@@ -151,8 +152,23 @@ class SidebarMenuService() : LifecycleService() {
         params.gravity = Gravity.TOP or Gravity.START
 
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        if (!Settings.canDrawOverlays(this)) {
+            Log.w("reYAMF", "SidebarMenuService: overlay permission missing")
+            isServiceRunning = false
+            setServiceState(this, ServiceState.STOPPED)
+            restoreBar()
+            stopSelf()
+            return
+        }
         binding.root.alpha = 0f
-        windowManager.addView(binding.root, params)
+        runCatching { windowManager.addView(binding.root, params) }.onFailure { error ->
+            Log.w("reYAMF", "SidebarMenuService: unable to add menu window", error)
+            isServiceRunning = false
+            setServiceState(this, ServiceState.STOPPED)
+            restoreBar()
+            stopSelf()
+            return
+        }
 
         openedAt = SystemClock.uptimeMillis()
         orientation = if (isLandscape()) 1 else 0
