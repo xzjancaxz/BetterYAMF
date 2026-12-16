@@ -65,7 +65,7 @@
     <string name="sidebar_open_tap">Tap</string>
     <string name="sidebar_open_swipe">Swipe inward</string>
     <string name="menu_search_hint">Search</string>
-    <string name="favorites_full">Favorites are full (10)</string>
+    <string name="favorites_full">Favorites are full (20)</string>
     <string name="drop_corner">Freeform Corner</string>
     <string name="position_corners">Position corners</string>
     <string name="gesture_up_threshold">Gesture: height before it arms</string>

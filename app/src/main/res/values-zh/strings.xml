@@ -82,7 +82,7 @@
     <string name="reset">重置</string>
     <string name="sidebar_width">侧边栏宽度</string>
     <string name="menu_search_hint">搜索</string>
-    <string name="favorites_full">收藏夹已满（10 个）</string>
+    <string name="favorites_full">收藏夹已满（20 个）</string>
     <string name="drop_corner">小窗手势角落</string>
     <string name="position_corners">手势角落位置</string>
     <string name="gesture_up_threshold">手势：触发前的高度</string>

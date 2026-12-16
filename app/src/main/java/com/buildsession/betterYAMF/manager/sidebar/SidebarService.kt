@@ -40,6 +40,10 @@ import java.util.Locale
 object SidebarBarBridge {
     @Volatile
     var showBar: (() -> Unit)? = null
+
+    /** Called once the menu window is actually attached and opening. */
+    @Volatile
+    var menuShown: (() -> Unit)? = null
 }
 
 class SidebarService : Service() {
@@ -51,6 +55,7 @@ class SidebarService : Service() {
         const val EXTRA_TRANSPARENCY = "sidebarTransparency"
         const val EXTRA_BAR_HEIGHT = "sidebarBarHeight"
         const val EXTRA_OPEN_MODE = "sidebarOpenMode"
+        private const val MENU_OPEN_TIMEOUT_MS = 1500L
     }
 
     lateinit var config: YAMFConfig
@@ -61,6 +66,8 @@ class SidebarService : Service() {
     private var isDestroyedService = false
     private var barAttached = false
     private var menuOpenRequested = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var menuWatchdog: Runnable? = null
 
     var userId = 0
     private var orientation = 0
@@ -101,7 +108,9 @@ class SidebarService : Service() {
      */
     override fun onDestroy() {
         isDestroyedService = true
+        cancelMenuWatchdog()
         SidebarBarBridge.showBar = null
+        SidebarBarBridge.menuShown = null
         if (this::binding.isInitialized && barAttached) {
             runCatching { windowManager.removeView(binding.root) }
             barAttached = false
@@ -187,6 +196,7 @@ class SidebarService : Service() {
         applyOpenMode()
 
         SidebarBarBridge.showBar = { showBarFromMenu() }
+        SidebarBarBridge.menuShown = { cancelMenuWatchdog() }
 
         // Both offsets need a measured view, so place the bar once it has one.
         binding.root.post { applyStoredPosition() }
@@ -316,16 +326,41 @@ class SidebarService : Service() {
             runCatching { windowManager.removeView(binding.root) }
             barAttached = false
         }
+        scheduleMenuWatchdog()
         runCatching {
             startService(Intent(this, SidebarMenuService::class.java))
-        }.onFailure {
+        }.onFailure { error ->
+            Log.w("reYAMF", "SidebarService: unable to start menu service", error)
             menuOpenRequested = false
             showBarFromMenu()
         }
     }
 
+    private fun scheduleMenuWatchdog() {
+        cancelMenuWatchdog()
+        val watchdog = Runnable {
+            menuWatchdog = null
+            if (isDestroyedService || !menuOpenRequested || barAttached) return@Runnable
+            // The menu never confirmed that its window was attached (for
+            // example a stale service instance was still shutting down, or the
+            // background start was dropped). Recover instead of leaving the
+            // user without a bar until they toggle the sidebar.
+            Log.w("reYAMF", "SidebarService: menu did not appear; restoring bar")
+            runCatching { stopService(Intent(this, SidebarMenuService::class.java)) }
+            showBarFromMenu()
+        }
+        menuWatchdog = watchdog
+        mainHandler.postDelayed(watchdog, MENU_OPEN_TIMEOUT_MS)
+    }
+
+    private fun cancelMenuWatchdog() {
+        menuWatchdog?.let { mainHandler.removeCallbacks(it) }
+        menuWatchdog = null
+    }
+
     private fun showBarFromMenu() {
         Handler(Looper.getMainLooper()).post {
+            cancelMenuWatchdog()
             if (isDestroyedService || !this::binding.isInitialized) return@post
             menuOpenRequested = false
             val json = runCatching { YAMFManagerProxy.configJson }.getOrNull()

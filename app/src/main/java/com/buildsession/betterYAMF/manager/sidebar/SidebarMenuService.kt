@@ -44,6 +44,7 @@ import com.buildsession.betterYAMF.databinding.SidebarMenuLayoutBinding
 import com.buildsession.betterYAMF.manager.adapter.AppListAdapter
 import com.buildsession.betterYAMF.manager.adapter.SideBarAdapter
 import com.buildsession.betterYAMF.manager.adapter.VerticalSpaceItemDecoration
+import com.buildsession.betterYAMF.manager.core.data.source.local.LocalDataSource
 import com.buildsession.betterYAMF.manager.core.domain.repository.IReyamfRepository
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
 import com.buildsession.betterYAMF.xposed.IAppListCallback
@@ -111,7 +112,59 @@ class SidebarMenuService() : LifecycleService() {
 
         if (!isServiceRunning) {
             isServiceRunning = true
-            initSidebar()
+            runCatching { initSidebar() }.onFailure { error ->
+                Log.e(TAG, "SidebarMenuService init failed", error)
+                if (this::binding.isInitialized && this::windowManager.isInitialized) {
+                    runCatching { windowManager.removeView(binding.root) }
+                }
+                restoreBar()
+                isServiceRunning = false
+                stopSelf()
+            }
+        }
+    }
+
+    /**
+     * A new start can arrive while the previous menu instance is still shutting
+     * down. Android then reuses this instance instead of calling onCreate(), so
+     * without this hook the start was silently ignored and the bar stayed
+     * hidden. Re-attach the menu window for the new request.
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        if (this::binding.isInitialized && barRestored) {
+            reopenMenuWindow()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun reopenMenuWindow() {
+        if (isShown && binding.root.isAttachedToWindow) {
+            SidebarBarBridge.menuShown?.invoke()
+            return
+        }
+        if (!this::windowManager.isInitialized || !Settings.canDrawOverlays(this)) {
+            restoreBar()
+            stopSelf()
+            return
+        }
+        barRestored = false
+        isHiding = false
+        isShown = false
+        runCatching {
+            if (binding.root.isAttachedToWindow) windowManager.removeView(binding.root)
+            binding.root.alpha = 0f
+            windowManager.addView(binding.root, params)
+        }.onSuccess {
+            openedAt = SystemClock.uptimeMillis()
+            sideOnRight = config.sidebarOnRight
+            config = runCatching { gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java) }
+                .getOrNull() ?: config
+            showMenu()
+        }.onFailure { error ->
+            Log.w(TAG, "SidebarMenuService: unable to reopen menu window", error)
+            restoreBar()
+            stopSelf()
         }
     }
 
@@ -275,7 +328,7 @@ class SidebarMenuService() : LifecycleService() {
 
         rvAdapter = SideBarAdapter(clickListener, arrayListOf(), longClickListener)
 
-        // Two parallel columns, ten favorites, no scrolling.
+        // Two parallel columns; the parent ScrollView lets up to 20 favorites scroll.
         binding.rvSideBarMenu.layoutManager = GridLayoutManager(this@SidebarMenuService, 2)
         binding.rvSideBarMenu.adapter = rvAdapter
 
@@ -293,7 +346,7 @@ class SidebarMenuService() : LifecycleService() {
         }
 
         val menuLongClick: (AppInfo) -> Unit = {
-            if (favoriteCount >= 10) {
+            if (favoriteCount >= LocalDataSource.MAX_FAVORITES) {
                 Toast.makeText(this, getString(R.string.favorites_full), Toast.LENGTH_SHORT).show()
             } else {
                 lifecycleScope.launch(Dispatchers.IO) {
@@ -346,6 +399,7 @@ class SidebarMenuService() : LifecycleService() {
         if (!isShown) {
             isHiding = false
             isShown = true
+            SidebarBarBridge.menuShown?.invoke()
             binding.root.elevation = 8.dpToPx()
 
             binding.cvSideBarMenu.strokeWidth = 1.dpToPx().toInt()

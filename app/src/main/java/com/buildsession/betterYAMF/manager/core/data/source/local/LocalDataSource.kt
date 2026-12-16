@@ -23,6 +23,6 @@ class LocalDataSource @Inject constructor(
         appInfoDao.deleteAppInfo(appInfoEntity)
 
     companion object {
-        const val MAX_FAVORITES = 10
+        const val MAX_FAVORITES = 20
     }
 }

@@ -33,7 +33,7 @@ abstract class AppInfoDao {
     abstract fun exists(packageName: String, className: String, userId: Int): Boolean
 
     /**
-     * Inserts or replaces one favorite while enforcing the global limit of 10
+     * Inserts or replaces one favorite while enforcing the global limit of 20
      * atomically, so quick double taps or the full app list cannot bypass it.
      */
     @Transaction
