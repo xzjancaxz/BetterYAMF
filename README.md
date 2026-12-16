@@ -22,23 +22,6 @@ A performance-focused fork of [reYAMF](https://github.com/JuanArton/reYAMF), wit
 - Automatic cleanup when the hosted task is killed, with reliable floating-ball icon and touch interaction recovery.
 - All reYAMF features are supported.
 
-## My Changes
-- **1.5.3**: sidebar polish (matching handle background, real-time favorites, LTR search, alphabetical picker, Sidebar Bar Height slider, Tap/Swipe open setting, persistent sidebar that stays visible over hosted windows), fixed Open Count, cleaned overflow menu/GitHub link, touch-to-raise multi-window z-order, and updated default configuration.
-- **1.5.2**: floating-window polish: dark bottom bar with Back and Capture window buttons, pinned opacity slider (5%–100% in 5% steps) with touch-through content, native Smooth Freeform, back no longer closing apps at the root, aligned default configuration, and fixes for white corners, Flags/PUBLIC flag and the black screen after returning from a sub-activity.
-- **1.5.1**: floating windows no longer show the side drop bars or the four corner drop zones while moving; the launcher freeform gesture corners are untouched.
-- **1.5.0**: floating windows get automatic/manual rotation, a pin button with an opacity slider, reliable close/unlock behaviour and a resize gesture that no longer loops between orientations.
-- **1.3.0**: sidebar width and transparency now apply live, the bar can be dragged anywhere on screen, favourites are a two-column grid with a ten app limit, and the three dots open an embedded app picker with search.
-- **1.3.0**: the freeform gesture can drop into any of the four corners, and the height/sideways thresholds are adjustable in Settings.
-- **1.3.0**: resizing from the bottom-left corner keeps the right edge fixed, and the drag no longer re-lays out the app on every touch sample.
-- **Crash Fix**: Resolved `IllegalArgumentException` (View not attached to window manager) caused by accidental triggers of `ITaskStackListener`.
-- Use gesture to open float windows like HyperOS.
-- Operate float windows like HyperOS.
-- **Performance Optimization**: The listener now uses a dynamic registration mechanism, active only when there are open windows to minimize system impact.
-- **Stability Enhancement**: Added `isAttachedToWindow` safety checks during the destruction process to ensure reliable view removal.
-- **Gesture handoff**: Removed the centre-to-corner jump and anchored the leash to the actual finger position.
-- **Rotation fix**: Prevented Launcher Overview from reappearing behind a floating window after rotation.
-- **Commit polish**: Hide `RecentsView` until Quickstep returns to `NORMAL`, eliminating the one-frame task-view flash.
-
 ## Launch by gesture like hyperOS
 - Select Launcher3 or pixel launcher in LSP module working area.
 
