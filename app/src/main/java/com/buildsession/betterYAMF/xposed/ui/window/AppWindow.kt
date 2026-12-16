@@ -123,7 +123,6 @@ class AppWindow(
     TextureView.SurfaceTextureListener, SurfaceHolder.Callback {
     companion object {
         const val TAG = "reYAMF_AppWindow"
-        const val ACTION_RESET_ALL_WINDOW = "com.buildsession.betterYAMF.ui.window.action.ACTION_RESET_ALL_WINDOW"
         /** A cold app can take several seconds to create its task; never tear down the window before this. */
         private const val HOSTED_TASK_GRACE_MS = 5000L
         /** Dim grey for the pin button while the window is free to move. */
@@ -307,33 +306,29 @@ class AppWindow(
     private var legacyFrameInsetY = 0
     private var rightGestureWindowAdded = false
     private var rootWindowAdded = false
-    private var receiverRegistered = false
     private var virtualDisplayReleased = false
 
-    private val broadcastReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == ACTION_RESET_ALL_WINDOW) {
-                if (isDestroyed || !binding.root.isAttachedToWindow) return
-                val lp = binding.root.layoutParams as? WindowManager.LayoutParams ?: return
-                val dm = context.resources.displayMetrics
-                val width = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 200F, context.resources.displayMetrics).toInt()
-                val height = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 300F, context.resources.displayMetrics).toInt()
-                
-                lp.apply {
-                    x = (dm.widthPixels - width) / 2
-                    y = (dm.heightPixels - height) / 2
-                }
-                runCatching { Instances.windowManager.updateViewLayout(binding.root, lp) }
-                
-                binding.vSizePreviewer.updateLayoutParams {
-                    this.width = width
-                    this.height = height
-                }
-                surfaceView.updateLayoutParams {
-                    this.width = width
-                    this.height = height
-                }
-            }
+    /**
+     * Restores this window to the configured default size, centered on screen.
+     * Called directly from YAMFManager on the system_server main thread; the
+     * old implicit broadcast could not target a non-exported receiver safely.
+     */
+    fun resetWindowSizeAndPosition() {
+        if (isDestroyed || !binding.root.isAttachedToWindow) return
+        val lp = binding.root.layoutParams as? WindowManager.LayoutParams ?: return
+        val dm = context.resources.displayMetrics
+        val width = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 200F, dm).toInt()
+        val height = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 300F, dm).toInt()
+        lp.x = (dm.widthPixels - width) / 2
+        lp.y = (dm.heightPixels - height) / 2
+        runCatching { Instances.windowManager.updateViewLayout(binding.root, lp) }
+        binding.vSizePreviewer.updateLayoutParams {
+            this.width = width
+            this.height = height
+        }
+        surfaceView.updateLayoutParams {
+            this.width = width
+            this.height = height
         }
     }
 
@@ -878,8 +873,6 @@ class AppWindow(
             }
         }
         
-        context.registerReceiver(broadcastReceiver, IntentFilter(ACTION_RESET_ALL_WINDOW), Context.RECEIVER_NOT_EXPORTED)
-        receiverRegistered = true
         val width = windowConfig.defaultWindowWidth.dpToPx().toInt()
         val height = windowConfig.defaultWindowHeight.dpToPx().toInt()
         surfaceView.updateLayoutParams {
@@ -1130,10 +1123,6 @@ class AppWindow(
         yFlingAnimation?.cancel()
         if (::surfaceView.isInitialized) runCatching { surfaceView.animate().cancel() }
         if (::binding.isInitialized) runCatching { binding.cvParent.animate().cancel() }
-        if (receiverRegistered) {
-            runCatching { context.unregisterReceiver(broadcastReceiver) }
-            receiverRegistered = false
-        }
         runCatching { Instances.iWindowManager.removeRotationWatcher(rotationWatcher) }
         runCatching { Instances.iWindowManager.removeRotationWatcher(screenRotationWatcher) }
         if (::binding.isInitialized) {
@@ -1167,10 +1156,6 @@ class AppWindow(
         if (::surfaceView.isInitialized) runCatching { surfaceView.animate().cancel() }
         if (::binding.isInitialized) runCatching { binding.cvParent.animate().cancel() }
 
-        if (receiverRegistered) {
-            runCatching { context.unregisterReceiver(broadcastReceiver) }
-            receiverRegistered = false
-        }
         runCatching { Instances.iWindowManager.removeRotationWatcher(rotationWatcher) }
         runCatching { Instances.iWindowManager.removeRotationWatcher(screenRotationWatcher) }
         

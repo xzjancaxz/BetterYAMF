@@ -441,7 +441,7 @@
             android:padding="8dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_win_back"
-            android:tint="#FFFFFFFF" />
+            app:tint="#FFFFFFFF" />
 
         <ImageButton
             android:id="@+id/ibBarCapture"
@@ -453,7 +453,7 @@
             android:padding="8dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_win_capture"
-            android:tint="#FFFFFFFF" />
+            app:tint="#FFFFFFFF" />
 
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cvBar"

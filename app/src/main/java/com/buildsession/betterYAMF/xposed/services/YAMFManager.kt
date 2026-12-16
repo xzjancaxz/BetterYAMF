@@ -972,7 +972,9 @@ object YAMFManager : IYAMFManager.Stub() {
     override fun resetAllWindow() {
         runMain {
             Instances.iStatusBarService.collapsePanels()
-            systemContext.sendBroadcast(Intent(AppWindow.ACTION_RESET_ALL_WINDOW))
+            activeWindows.values.toList().forEach { window ->
+                runCatching { window.resetWindowSizeAndPosition() }
+            }
         }
     }
 
