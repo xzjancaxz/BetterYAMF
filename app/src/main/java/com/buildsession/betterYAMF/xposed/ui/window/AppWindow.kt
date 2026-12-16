@@ -139,7 +139,7 @@ class AppWindow(
      * Changing Settings/Config while a window is open must not mutate a live
      * window's windowing mode, backend or geometry.
      */
-    private val windowConfig: Config = YAMFManager.windowConfig.copy()
+    private val windowConfig: Config = YAMFManager.config.copy()
 
     var currentTaskId = startCmd?.taskId ?: -1
     private var isDestroyed = false
