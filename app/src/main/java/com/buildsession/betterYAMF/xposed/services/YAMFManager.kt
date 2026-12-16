@@ -127,7 +127,6 @@ object YAMFManager : IYAMFManager.Stub() {
     lateinit var config: Config
     val configFile = File("/data/system/BetterYAMF.json")
     @Volatile
-    @Volatile
     private var openWindowCount = 0
     private val iOpenCountListenerSet = ConcurrentHashMap.newKeySet<IOpenCountListener>()
     lateinit var activityManagerService: Any
