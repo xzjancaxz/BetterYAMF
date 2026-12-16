@@ -236,7 +236,7 @@ class SidebarService : Service() {
         applyOpenMode()
 
         SidebarBarBridge.showBar = { showBarFromMenu() }
-        SidebarBarBridge.menuShown = { cancelMenuWatchdog() }
+        SidebarBarBridge.menuShown = { onMenuShownFromMenu() }
 
         // Both offsets need a measured view, so place the bar once it has one.
         binding.root.post { applyStoredPosition() }
@@ -358,21 +358,30 @@ class SidebarService : Service() {
         if (menuOpenRequested || isDestroyedService || !this::binding.isInitialized) return
         menuOpenRequested = true
         vibratePhone(this)
-        // Keep this service alive and only detach the bar window; the menu
-        // service will call SidebarBarBridge.showBar when it closes. This
-        // avoids the stop/start race that made the sidebar vanish after opening
-        // an app window or need many taps to reappear.
-        if (barAttached) {
-            runCatching { windowManager.removeView(binding.root) }
-            barAttached = false
-        }
+        // Keep the bar window attached while the menu service creates its own
+        // full-screen window. Removing the bar first left a short moment with
+        // zero overlay windows; on this ROM a task-removed app got killed right
+        // there ("remove task"), which made the sidebar disappear until it was
+        // toggled off and on. The bar is detached only from
+        // onMenuShownFromMenu(), after the menu window is attached.
         scheduleMenuWatchdog()
         runCatching {
             startService(Intent(this, SidebarMenuService::class.java))
         }.onFailure { error ->
             Log.w("reYAMF", "SidebarService: unable to start menu service", error)
             menuOpenRequested = false
+            cancelMenuWatchdog()
             showBarFromMenu()
+        }
+    }
+
+    /** Menu window is attached now; detach the bar without a zero-overlay gap. */
+    private fun onMenuShownFromMenu() {
+        mainHandler.post {
+            cancelMenuWatchdog()
+            if (isDestroyedService || !menuOpenRequested || !barAttached) return@post
+            runCatching { windowManager.removeView(binding.root) }
+            barAttached = false
         }
     }
 
@@ -380,12 +389,12 @@ class SidebarService : Service() {
         cancelMenuWatchdog()
         val watchdog = Runnable {
             menuWatchdog = null
-            if (isDestroyedService || !menuOpenRequested || barAttached) return@Runnable
+            if (isDestroyedService || !menuOpenRequested) return@Runnable
             // The menu never confirmed that its window was attached (for
             // example a stale service instance was still shutting down, or the
-            // background start was dropped). Recover instead of leaving the
-            // user without a bar until they toggle the sidebar.
-            Log.w("reYAMF", "SidebarService: menu did not appear; restoring bar")
+            // background start was dropped). The bar stayed attached as a
+            // safety net; stop a stale menu service and refresh the bar.
+            Log.w("reYAMF", "SidebarService: menu did not appear; keeping bar")
             runCatching { stopService(Intent(this, SidebarMenuService::class.java)) }
             showBarFromMenu()
         }
@@ -399,15 +408,15 @@ class SidebarService : Service() {
     }
 
     private fun showBarFromMenu() {
-        Handler(Looper.getMainLooper()).post {
+        val action = Runnable {
             cancelMenuWatchdog()
-            if (isDestroyedService || !this::binding.isInitialized) return@post
+            if (isDestroyedService || !this::binding.isInitialized) return@Runnable
             menuOpenRequested = false
             runCatching { ConfigStore.read() }.getOrNull()?.let { config = it }
             sanitizeConfig()
             if (!Settings.canDrawOverlays(this)) {
                 stopSelf()
-                return@post
+                return@Runnable
             }
             colorString = sidebarColor(config.sidebarTransparency)
             binding.cvSideBar.setCardBackgroundColor(colorString.toColorInt())
@@ -427,6 +436,9 @@ class SidebarService : Service() {
             }
             binding.root.post { applyStoredPosition() }
         }
+        // Run immediately when already on the main thread so the bar can be
+        // re-added before SidebarMenuService removes its own window.
+        if (Looper.myLooper() == Looper.getMainLooper()) action.run() else mainHandler.post(action)
     }
 
     private fun isLandscape(): Boolean =

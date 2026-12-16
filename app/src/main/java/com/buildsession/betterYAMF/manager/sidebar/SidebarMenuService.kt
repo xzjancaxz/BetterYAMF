@@ -172,12 +172,15 @@ class SidebarMenuService() : LifecycleService() {
      * stays attached while the app process is still alive.
      */
     override fun onDestroy() {
+        // Restore the bar before detaching the last menu overlay window so the
+        // process never has zero overlay windows (which lets a task-removed
+        // process be killed by the system on this ROM).
+        restoreBar()
         runCatching { rvAdapter.dispose() }
         runCatching { menuAppAdapter?.dispose() }
         if (this::binding.isInitialized) {
             runCatching { windowManager.removeView(binding.root) }
         }
-        restoreBar()
         setServiceState(this, ServiceState.STOPPED)
         isServiceRunning = false
         super.onDestroy()
@@ -686,13 +689,15 @@ class SidebarMenuService() : LifecycleService() {
     }
 
     private fun stopService() {
+        // Add the bar back first, then remove the menu window: there is never a
+        // gap with zero overlay windows.
+        restoreBar()
         try {
             windowManager.removeView(binding.root)
             stopSelf()
         } catch (e: Exception) {
             Log.d("reYAMF", "Sidebar killed")
         }
-        restoreBar()
         setServiceState(this, ServiceState.STOPPED)
     }
 }
