@@ -18,6 +18,13 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Remove the legacy Build log release
+        run: |
+          set -euo pipefail
+          gh release delete preview-log --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/preview-log" >/dev/null 2>&1 || true
+          echo "preview-log release removed"
+
       - name: Keep only the newest preview APK
         run: |
           set -euo pipefail

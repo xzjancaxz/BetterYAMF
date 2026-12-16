@@ -42,18 +42,6 @@ jobs:
           set -o pipefail
           ./gradlew --no-daemon assembleDebug 2>&1 | tee build.log
 
-      - name: Publish the build log when it fails
-        if: steps.build.outcome == 'failure'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: preview-log
-          name: Build log
-          prerelease: true
-          body: "Compiler output for the failed preview build."
-          files: build.log
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Fail the job if the build failed
         if: steps.build.outcome == 'failure'
         run: exit 1
@@ -80,3 +68,25 @@ jobs:
           overwrite_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prune older preview APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          keep="app-${{ github.run_number }}.apk"
+          gh release view preview --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' > names.txt
+          cat names.txt
+          while IFS= read -r name; do
+            [ -z "$name" ] && continue
+            [ "$name" = "$keep" ] && continue
+            case "$name" in
+              *.apk)
+                echo "Deleting $name"
+                gh release delete-asset preview "$name" --repo "$GITHUB_REPOSITORY" --yes
+                ;;
+            esac
+          done < names.txt
+          echo "Remaining assets:"
+          gh release view preview --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
