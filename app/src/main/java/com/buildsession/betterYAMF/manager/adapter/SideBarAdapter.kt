@@ -24,13 +24,23 @@ import com.buildsession.betterYAMF.xposed.IAppListCallback
 import com.buildsession.betterYAMF.xposed.utils.componentName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SideBarAdapter (
     private val onClick: (AppInfo) -> Unit,
     private val sideBarApp: ArrayList<AppInfo>,
     private val onLongClick: (AppInfo) -> Unit
 ) : RecyclerView.Adapter<SideBarAdapter.ViewHolder>() {
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun dispose() {
+        ioScope.cancel()
+    }
 
     fun setData(items: List<AppInfo>?) {
         sideBarApp.apply {
@@ -51,30 +61,21 @@ class SideBarAdapter (
 
     override fun getItemCount(): Int = sideBarApp.size
 
+    override fun onViewRecycled(holder: ViewHolder) {
+        super.onViewRecycled(holder)
+        holder.recycle()
+    }
+
     inner class ViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView){
         private val binding = SidebarItemviewBinding.bind(itemView)
-        fun bind(appInfo: AppInfo){
+        private var currentApp: AppInfo? = null
+        private var iconJob: Job? = null
+
+        fun bind(appInfo: AppInfo) {
+            currentApp = appInfo
+            iconJob?.cancel()
             binding.apply {
-//                YAMFManagerProxy.getAppIcon(object : IAppIconCallback.Stub() {
-//                    override fun onResult(iconData: ByteArray?) {
-//                        CoroutineScope(Dispatchers.Main).launch {
-//                            if (iconData != null) {
-//                                val bitmap = BitmapFactory.decodeByteArray(iconData, 0, iconData.size)
-//                                ivAppIcon.setImageBitmap(bitmap)
-//                            } else {
-//                                ivAppIcon.setImageResource(R.drawable.work_icon)
-//                            }
-//                        }
-//                    }
-//                }, appInfo)
-
-                val iconDrawable = try {
-                    binding.root.context.packageManager.getActivityIcon(appInfo.activityInfo.componentName)
-                } catch (e: PackageManager.NameNotFoundException) {
-                    ContextCompat.getDrawable(binding.root.context, R.drawable.work_icon)
-                }
-                ivAppIcon.setImageDrawable(iconDrawable)
-
+                ivAppIcon.setImageDrawable(null)
                 ivAppIcon.setOnClickListener {
                     onClick(appInfo)
                 }
@@ -89,6 +90,25 @@ class SideBarAdapter (
                     mcvWorkIconBg.visibility = View.VISIBLE
                 }
             }
+            val appContext = binding.root.context.applicationContext
+            iconJob = ioScope.launch {
+                val iconDrawable = try {
+                    appContext.packageManager.getActivityIcon(appInfo.activityInfo.componentName)
+                } catch (e: PackageManager.NameNotFoundException) {
+                    ContextCompat.getDrawable(appContext, R.drawable.work_icon)
+                }
+                withContext(Dispatchers.Main) {
+                    if (currentApp === appInfo) {
+                        binding.ivAppIcon.setImageDrawable(iconDrawable)
+                    }
+                }
+            }
+        }
+
+        fun recycle() {
+            currentApp = null
+            iconJob?.cancel()
+            iconJob = null
         }
 
         fun parseComponentInfo(componentInfo: String): Pair<String, String>? {

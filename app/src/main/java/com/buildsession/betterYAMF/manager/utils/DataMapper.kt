@@ -6,15 +6,17 @@ import com.buildsession.betterYAMF.manager.core.data.source.local.room.entity.Ap
 object DataMapper {
     fun appInfoToEntity(appInfo: AppInfo): AppInfoEntity =
         AppInfoEntity(
-            appInfo.activityInfo,
-            appInfo.userId,
-            appInfo.userName
+            packageName = appInfo.activityInfo.packageName,
+            className = appInfo.activityInfo.name,
+            userId = appInfo.userId,
+            userName = appInfo.userName,
+            activityInfo = appInfo.activityInfo
         )
 
     fun appInfoEntityToModel(appInfoEntity: AppInfoEntity): AppInfo =
         AppInfo(
-            appInfoEntity.activityInfo,
-            appInfoEntity.userId,
-            appInfoEntity.userName
+            activityInfo = appInfoEntity.activityInfo,
+            userId = appInfoEntity.userId,
+            userName = appInfoEntity.userName
         )
 }

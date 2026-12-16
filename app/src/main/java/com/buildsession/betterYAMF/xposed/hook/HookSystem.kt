@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.pm.IPackageManager
 import android.os.Build
 import com.buildsession.betterYAMF.BuildConfig
-import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.xposed.services.UserService
 import com.buildsession.betterYAMF.xposed.services.YAMFManager
 import com.buildsession.betterYAMF.xposed.utils.Instances
@@ -156,9 +155,7 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
                     // path. Persist VirtualDisplay mode before any window is opened.
                     if (systemReadySucceeded && Build.VERSION.SDK_INT >= API_37 && YAMFManager.config.windowMode != 0) {
                         YAMFManager.config.windowMode = 0
-                        runCatching {
-                            YAMFManager.configFile.writeText(gson.toJson(YAMFManager.config))
-                        }.onFailure { error ->
+                        runCatching { YAMFManager.persistCurrentConfig() }.onFailure { error ->
                             log(TAG, "Unable to persist API 37 safe legacy mode", error)
                         }
                     }

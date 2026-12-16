@@ -4,7 +4,7 @@ import com.buildsession.betterYAMF.common.model.AppInfo
 import kotlinx.coroutines.flow.Flow
 
 interface ReyamfRepositoryUseCase {
-    fun insertAppInfo(appInfo: AppInfo)
+    fun insertAppInfo(appInfo: AppInfo): Boolean
 
     fun getAppInfoList(): Flow<List<AppInfo>>
 

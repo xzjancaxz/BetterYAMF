@@ -15,6 +15,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
+import android.os.Binder
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -29,6 +30,7 @@ import com.buildsession.betterYAMF.BuildConfig
 import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.common.model.AppInfo
 import com.buildsession.betterYAMF.common.model.Config
+import com.buildsession.betterYAMF.common.model.ConfigValidator
 import com.buildsession.betterYAMF.common.model.StartCmd
 import com.buildsession.betterYAMF.common.runMain
 import com.buildsession.betterYAMF.xposed.IAppIconCallback
@@ -52,9 +54,16 @@ import de.robv.android.xposed.XposedHelpers
 import rikka.hidden.compat.ActivityManagerApis
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 
 object YAMFManager : IYAMFManager.Stub() {
@@ -129,6 +138,17 @@ object YAMFManager : IYAMFManager.Stub() {
     const val EXTRA_TASK_ID = "taskId"
     const val EXTRA_SOURCE = "source"
 
+    const val EXTRA_BRIDGE_TOKEN = "yamfBridgeToken"
+    const val EXTRA_BRIDGE_SIGNATURE = "yamfBridgeSignature"
+    const val EXTRA_BRIDGE_TIMESTAMP = "yamfBridgeTimestamp"
+    const val EXTRA_BRIDGE_NONCE = "yamfBridgeNonce"
+
+    /** Random per-boot capability shared only with the Launcher via the app provider. */
+    private val launcherBridgeToken: String = java.util.UUID.randomUUID().toString()
+    private val usedLauncherNonces: MutableMap<String, Long> =
+        java.util.Collections.synchronizedMap(LinkedHashMap())
+    private var ownAppUid: Int = -1
+
     private const val SOURCE_UNSPECIFIED = 0
     const val SOURCE_RECENT = 1
     const val SOURCE_TASKBAR = 2
@@ -180,6 +200,10 @@ object YAMFManager : IYAMFManager.Stub() {
     private val smoothConvertingTasks = ConcurrentHashMap.newKeySet<Int>()
     @Volatile
     var config: Config = Config()
+    private val configLock = Any()
+    private val configPersistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "yamf-config").apply { isDaemon = true }
+    }
     val configFile = File("/data/system/BetterYAMF.json")
     @Volatile
     private var openWindowCount = 0
@@ -296,86 +320,108 @@ object YAMFManager : IYAMFManager.Stub() {
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun systemReady() {
         Instances.init(activityManagerService)
-        registerTrustedReceiver(
-            ACTION_OPEN_IN_YAMF,
-            allowApp = true,
-            allowLaunchers = true
-        ) { _, intent ->
+        ownAppUid = runCatching {
+            systemContext.packageManager.getPackageInfo(BuildConfig.APPLICATION_ID, 0)
+                .applicationInfo?.uid ?: -1
+        }.getOrDefault(-1)
+        registerLauncherReceiver(ACTION_OPEN_IN_YAMF) { _, intent ->
             handleOpenInYamfIntent(intent)
         }
-        registerTrustedReceiver(
-            ACTION_OPEN_APP,
-            allowApp = false,
-            allowLaunchers = true
-        ) { _, intent ->
+        registerLauncherReceiver(ACTION_OPEN_APP) { _, intent ->
             val componentName = intent.getParcelableExtra(
                 EXTRA_COMPONENT_NAME, ComponentName::class.java
-            ) ?: return@registerTrustedReceiver
+            ) ?: return@registerLauncherReceiver
             val userId = intent.getIntExtra(EXTRA_USER_ID, 0)
             if (!isLaunchableComponent(componentName, userId)) {
                 log(TAG, "Rejected OPEN_APP for invalid component $componentName user $userId")
-                return@registerTrustedReceiver
+                return@registerLauncherReceiver
             }
             createWindow(StartCmd(componentName = componentName, userId = userId))
         }
-        registerTrustedReceiver(
-            ACTION_GET_LAUNCHER_CONFIG,
-            allowApp = false,
-            allowLaunchers = true
-        ) { _, _ ->
+        registerLauncherReceiver(ACTION_GET_LAUNCHER_CONFIG) { _, _ ->
             broadcastLauncherConfig()
         }
         registerAppListInvalidation()
         registerUnlockWatcher()
 
-        configFile.createNewFile()
-        config = runCatching {
-            gson.fromJson(configFile.readText(), Config::class.java)
-        }.getOrNull() ?: Config()
-        // Schema 2: VIRTUAL_DISPLAY_FLAG_PUBLIC is now driven by the Flags
-        // setting and enabled by default. Older configs lack the bit, so add it
-        // once and persist the migrated config.
-        if (config.schemaVersion < 2) {
-            config.schemaVersion = 2
-            config.flags = config.flags or android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-            runCatching { configFile.writeText(gson.toJson(config)) }
-                .onFailure { log(TAG, "unable to persist migrated config", it) }
+        runCatching { configFile.createNewFile() }
+        val densityDpi = runCatching {
+            systemContext.resources.displayMetrics.densityDpi
+        }.getOrDefault(0)
+        val rawConfig = runCatching {
+            if (configFile.exists() && configFile.length() > 0) configFile.readText() else null
+        }.getOrNull()
+        val loaded = ConfigValidator.loadAndMigrate(rawConfig, densityDpi, Build.VERSION.SDK_INT)
+        config = loaded.config
+        if (loaded.needsWrite) {
+            persistConfigAsync(gson.toJson(loaded.config))
+        }
+        if (loaded.migratedLegacy) {
+            log(TAG, "Migrated legacy config to schema ${ConfigValidator.CURRENT_SCHEMA_VERSION}")
         }
         // log(TAG, "config: $config")
     }
 
-    private fun senderUid(receiver: BroadcastReceiver): Int =
-        if (Build.VERSION.SDK_INT >= 34) receiver.sentFromUid else -1
-
-    private fun isTrustedSender(
-        receiver: BroadcastReceiver,
-        allowApp: Boolean,
-        allowLaunchers: Boolean
-    ): Boolean {
-        val uid = senderUid(receiver)
-        // 0 and SYSTEM_UID are trusted system identities (system_server,
-        // PendingIntent delivery); arbitrary apps cannot obtain them.
-        if (uid == Process.SYSTEM_UID || uid == 0) return true
-        if (uid <= 0) return false
-        val packages = runCatching {
-            Instances.systemContext.packageManager.getPackagesForUid(uid)
-        }.getOrNull() ?: return false
-        if (allowApp && packages.contains(BuildConfig.APPLICATION_ID)) return true
-        if (allowLaunchers && packages.any { it in LAUNCHER_PACKAGES }) return true
-        return false
+    private fun hmacSha256Hex(secret: String, payload: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return mac.doFinal(payload.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
-    private fun registerTrustedReceiver(
+    /**
+     * Verifies the per-boot HMAC signature sent by the launcher for privileged
+     * requests. The token is only shared through the authenticated provider
+     * handshake, never put in an implicit broadcast, and each nonce is accepted
+     * once so a leaked PendingIntent cannot open arbitrary windows.
+     */
+    private fun verifyLauncherRequest(intent: Intent): Boolean {
+        return runCatching {
+            val signature = intent.getStringExtra(EXTRA_BRIDGE_SIGNATURE)
+                ?: return@runCatching false
+            val timestamp = intent.getLongExtra(EXTRA_BRIDGE_TIMESTAMP, 0L)
+            val nonce = intent.getStringExtra(EXTRA_BRIDGE_NONCE)
+                ?: return@runCatching false
+            val now = System.currentTimeMillis()
+            if (kotlin.math.abs(now - timestamp) > 120_000L) return@runCatching false
+            val component = intent.getParcelableExtra(
+                EXTRA_COMPONENT_NAME, ComponentName::class.java
+            )?.flattenToShortString() ?: ""
+            val userId = intent.getIntExtra(EXTRA_USER_ID, 0)
+            val taskId = intent.getIntExtra(EXTRA_TASK_ID, 0)
+            val source = intent.getIntExtra(EXTRA_SOURCE, 0)
+            val payload =
+                "${intent.action}|$component|$userId|$taskId|$source|$timestamp|$nonce"
+            val expected = hmacSha256Hex(launcherBridgeToken, payload)
+            if (!MessageDigest.isEqual(
+                    signature.toByteArray(Charsets.UTF_8),
+                    expected.toByteArray(Charsets.UTF_8)
+                )
+            ) {
+                return@runCatching false
+            }
+            synchronized(usedLauncherNonces) {
+                val cutoff = now - 180_000L
+                val iterator = usedLauncherNonces.entries.iterator()
+                while (iterator.hasNext()) {
+                    if (iterator.next().value < cutoff) iterator.remove()
+                }
+                if (usedLauncherNonces.containsKey(nonce)) return@runCatching false
+                usedLauncherNonces[nonce] = now
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun registerLauncherReceiver(
         action: String,
-        allowApp: Boolean,
-        allowLaunchers: Boolean,
         handler: (Context, Intent) -> Unit
     ) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent == null) return
-                if (!isTrustedSender(this, allowApp, allowLaunchers)) {
-                    log(TAG, "Ignored $action from untrusted uid ${senderUid(this)}")
+                if (!verifyLauncherRequest(intent)) {
+                    log(TAG, "Ignored $action with invalid bridge signature")
                     return
                 }
                 runCatching { handler(context ?: Instances.systemContext, intent) }
@@ -407,6 +453,7 @@ object YAMFManager : IYAMFManager.Stub() {
             putExtra(HookLauncher.EXTRA_DROP_CORNER, config.dropCorner)
             putExtra(HookLauncher.EXTRA_GESTURE_UP, config.gestureUpPercent)
             putExtra(HookLauncher.EXTRA_GESTURE_SIDE, config.gestureSidePercent)
+            putExtra(EXTRA_BRIDGE_TOKEN, launcherBridgeToken)
         }
 
     private fun broadcastLauncherConfig() {
@@ -454,7 +501,10 @@ object YAMFManager : IYAMFManager.Stub() {
             LAUNCHER_PACKAGES.forEach { pkg ->
                 runCatching {
                     ActivityManagerApis.broadcastIntent(
-                        Intent(HookLauncher.ACTION_FORCE_LAUNCHER_NORMAL).apply { `package` = pkg },
+                        Intent(HookLauncher.ACTION_FORCE_LAUNCHER_NORMAL).apply {
+                            `package` = pkg
+                            putExtra(EXTRA_BRIDGE_TOKEN, launcherBridgeToken)
+                        },
                         0
                     )
                 }
@@ -757,6 +807,56 @@ object YAMFManager : IYAMFManager.Stub() {
         // log(TAG, "reYAMF service initialized")
     }
 
+    /** Writes the config atomically (same-directory temp + fsync + rename). */
+    private fun persistConfigNow(json: String): Boolean {
+        val dir = configFile.parentFile ?: return false
+        val tmp = File(dir, configFile.name + ".tmp")
+        return runCatching {
+            FileOutputStream(tmp).use { out ->
+                out.write(json.toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
+            val moved = runCatching {
+                Files.move(
+                    tmp.toPath(),
+                    configFile.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+                true
+            }.getOrElse { tmp.renameTo(configFile) }
+            if (!moved) {
+                runCatching { tmp.delete() }
+                log(TAG, "Unable to persist config atomically")
+            }
+            moved
+        }.getOrElse { error ->
+            runCatching { tmp.delete() }
+            log(TAG, "Unable to persist config", error)
+            false
+        }
+    }
+
+    private fun persistConfigAsync(json: String) {
+        runCatching {
+            configPersistExecutor.execute {
+                persistConfigNow(json)
+            }
+        }.onFailure { log(TAG, "Unable to schedule config persistence", it) }
+    }
+
+    /** Persists the current in-memory config (used by API 37 safe mode). */
+    fun persistCurrentConfig() {
+        persistConfigAsync(gson.toJson(config))
+    }
+
+    override fun getLauncherToken(): String? {
+        val caller = Binder.getCallingUid()
+        if (caller != ownAppUid && caller != Process.SYSTEM_UID) return null
+        return launcherBridgeToken
+    }
+
     override fun getVersionName(): String {
         return BuildConfig.VERSION_NAME
     }
@@ -793,45 +893,18 @@ object YAMFManager : IYAMFManager.Stub() {
             log(TAG, "updateConfig: null config, keeping previous one")
             return
         }
-
-        // A hand-edited or older config must not reach the window/gesture code
-        // unvalidated: dropCorner outside 0..3 builds a nonsense drop rect,
-        // gestureUpPercent > 100 blocks the gesture and windowMode outside 0..1
-        // falls into the legacy branch of createWindow().
         val densityDpi = runCatching {
             Instances.systemContext.resources.displayMetrics.densityDpi
         }.getOrDefault(0)
-        val maxReduceDpi = if (densityDpi > 72) densityDpi - 72 else Int.MAX_VALUE
-        parsed.windowMode = parsed.windowMode.coerceIn(0, 1)
-        parsed.surfaceView = parsed.surfaceView.coerceIn(0, 1)
-        parsed.dropCorner = parsed.dropCorner.coerceIn(0, 3)
-        parsed.gestureUpPercent = parsed.gestureUpPercent.coerceIn(1, 100)
-        parsed.gestureSidePercent = parsed.gestureSidePercent.coerceIn(1, 100)
-        parsed.defaultWindowWidth = parsed.defaultWindowWidth.coerceIn(100, 4000)
-        parsed.defaultWindowHeight = parsed.defaultWindowHeight.coerceIn(100, 4000)
-        parsed.reduceDPI = parsed.reduceDPI.coerceIn(0, maxReduceDpi)
-        // Gson can write null into a non-null Kotlin field ({"hookLauncher":null}).
-        // systemReady() reads config.hookLauncher.hookRecents from a broadcast
-        // receiver on the main thread, so that null would take system_server down.
-        if (runCatching { parsed.hookLauncher.hookRecents }.isFailure) {
-            parsed.hookLauncher = Config.HookLauncher()
+        val normalized = ConfigValidator.normalize(parsed, densityDpi, Build.VERSION.SDK_INT)
+        synchronized(configLock) {
+            config = normalized
         }
-        if (parsed.schemaVersion < 2) {
-            parsed.schemaVersion = 2
-            parsed.flags = parsed.flags or android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-        }
-        config = parsed
-
-        // Persist what is actually in use, so the next boot loads the same
-        // values instead of the out-of-range ones the caller sent.
-        val normalized = gson.toJson(parsed)
+        val serialized = gson.toJson(normalized)
+        persistConfigAsync(serialized)
         runMain {
-            runCatching {
-                configFile.writeText(normalized)
-            }.onFailure { error ->
-                log(TAG, "updateConfig: unable to persist config", error)
-            }
-            // Log.d(TAG, "updateConfig: $config")
+            runCatching { broadcastLauncherConfig() }
+                .onFailure { log(TAG, "updateConfig: unable to notify launcher", it) }
         }
     }
 

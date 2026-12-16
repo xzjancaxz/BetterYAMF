@@ -35,8 +35,38 @@ class ServiceProvider: ContentProvider() {
         selectionArgs: Array<out String>?
     ) = 0
 
+    private fun isAllowedLauncherCaller(callingUid: Int): Boolean {
+        val ctx = context ?: return false
+        val packages = runCatching { ctx.packageManager.getPackagesForUid(callingUid) }
+            .getOrNull() ?: return false
+        val homePackage = runCatching {
+            ctx.packageManager.resolveActivity(
+                android.content.Intent(android.content.Intent.ACTION_MAIN)
+                    .addCategory(android.content.Intent.CATEGORY_HOME),
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
+            )?.activityInfo?.packageName
+        }.getOrNull()
+        val allowed = setOf(
+            "com.motorola.launcher3",
+            "com.android.launcher3",
+            "com.google.android.apps.nexuslauncher"
+        ) + listOfNotNull(homePackage)
+        if (callingPackage !in allowed) return false
+        return packages.any { it in allowed }
+    }
+
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        if (Binder.getCallingUid() != Process.SYSTEM_UID) return null
+        val callingUid = Binder.getCallingUid()
+        if (method == "launcher_link") {
+            if (!isAllowedLauncherCaller(callingUid)) return null
+            val binder = YAMFManagerProxy.asBinder() ?: return null
+            val token = YAMFManagerProxy.getLauncherToken() ?: return null
+            return Bundle().apply {
+                putBinder("binder", binder)
+                putString("token", token)
+            }
+        }
+        if (callingUid != Process.SYSTEM_UID) return null
         if (callingPackage != "android" || extras == null) return null
         if (method == "save_screenshot") {
             val shared = extras.getParcelable<SharedMemory>("shared")

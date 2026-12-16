@@ -107,4 +107,8 @@ object YAMFManagerProxy : IYAMFManager, DeathRecipient {
     override fun collapseStatusBarPanel() {
         service?.collapseStatusBarPanel()
     }
+
+    override fun getLauncherToken(): String? {
+        return runCatching { service?.getLauncherToken() }.getOrNull()
+    }
 }

@@ -8,7 +8,7 @@ import javax.inject.Inject
 class ReyamfRepositoryImpl @Inject constructor(
     private val iReyamfRepository: IReyamfRepository
 ) : ReyamfRepositoryUseCase {
-    override fun insertAppInfo(appInfo: AppInfo) =
+    override fun insertAppInfo(appInfo: AppInfo): Boolean =
         iReyamfRepository.insertAppInfo(appInfo)
 
     override fun getAppInfoList(): Flow<List<AppInfo>> =

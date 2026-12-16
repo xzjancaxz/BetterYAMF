@@ -20,6 +20,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.slider.Slider
 import com.buildsession.betterYAMF.BuildConfig
 import com.buildsession.betterYAMF.R
 import com.buildsession.betterYAMF.common.getAttr
@@ -44,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private var _binding: ActivityMainBinding? = null
     private val binding get() = _binding
     lateinit var config: Config
+    private var isApplyingConfig = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -108,7 +110,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initUi() {
-        config = gson.fromJson(YAMFManagerProxy.configJson, Config::class.java)
+        config = runCatching { ConfigStore.read() }.getOrElse { Config() }
         val buildTime = YAMFManagerProxy.buildTime
         when(buildTime) {
             0L -> {
@@ -150,13 +152,9 @@ class MainActivity : AppCompatActivity() {
                         MaterialAlertDialogBuilder(this@MainActivity)
                             .setTitle(R.string.need_reboot)
                             .setMessage(R.string.need_reboot_message)
-                            .setPositiveButton(R.string.reboot) { _, _->
-                                TipUtil.showTip(this@MainActivity, "do it yourself")
-                            }
+                            .setPositiveButton(android.R.string.ok, null)
                             .show()
                     }
-                    sliderTransparency.value = config.sidebarTransparency.toFloat()
-                    tvTransparencyValue.text = "${config.sidebarTransparency}"
                 }
             }
         }
@@ -175,22 +173,15 @@ class MainActivity : AppCompatActivity() {
         binding?.tvBuildType?.text = BuildConfig.BUILD_TYPE
 
         binding?.apply {
-            msSideBar.isChecked = config.launchSideBarAtBoot
             msSideBar.setOnCheckedChangeListener { _, isChecked ->
+                if (isApplyingConfig) return@setOnCheckedChangeListener
+                config.launchSideBarAtBoot = isChecked
                 ConfigStore.update { it.launchSideBarAtBoot = isChecked }
             }
-
-            if (config.enableSidebar) {
-                innerClSidebar.visibility = View.VISIBLE
-            } else {
-                innerClSidebar.visibility = View.GONE
-            }
-
-            msEnableSideBar.isChecked = config.enableSidebar
-
             msEnableSideBar.setOnCheckedChangeListener { _, isChecked ->
+                if (isApplyingConfig) return@setOnCheckedChangeListener
+                config.enableSidebar = isChecked
                 innerClSidebar.visibility = if (isChecked) View.VISIBLE else View.GONE
-
                 ConfigStore.update { it.enableSidebar = isChecked }
 
                 // The switch owns the service now. Before it only saved the
@@ -203,32 +194,74 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            sliderTransparency.value = config.sidebarTransparency.toFloat()
-            tvTransparencyValue.text = "${config.sidebarTransparency}"
             sliderTransparency.addOnChangeListener { _, value, fromUser ->
-                if (!fromUser) return@addOnChangeListener
-                tvTransparencyValue.text = "${value.toInt()}"
-                ConfigStore.update { it.sidebarTransparency = value.toInt() }
-                applySidebarConfigLive()
+                if (fromUser) tvTransparencyValue.text = "${value.toInt()}"
             }
+            sliderTransparency.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) {}
+                override fun onStopTrackingTouch(slider: Slider) {
+                    val value = slider.value.toInt()
+                    tvTransparencyValue.text = "$value"
+                    config.sidebarTransparency = value
+                    ConfigStore.update { it.sidebarTransparency = value }
+                    applySidebarConfigLive()
+                }
+            })
 
-            sliderSidebarWidth.value = config.sidebarWidth.toFloat()
-            tvSidebarWidthValue.text = "${config.sidebarWidth}"
             sliderSidebarWidth.addOnChangeListener { _, value, fromUser ->
-                if (!fromUser) return@addOnChangeListener
-                tvSidebarWidthValue.text = "${value.toInt()}"
-                ConfigStore.update { it.sidebarWidth = value.toInt() }
-                applySidebarConfigLive()
+                if (fromUser) tvSidebarWidthValue.text = "${value.toInt()}"
             }
+            sliderSidebarWidth.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) {}
+                override fun onStopTrackingTouch(slider: Slider) {
+                    val value = slider.value.toInt()
+                    tvSidebarWidthValue.text = "$value"
+                    config.sidebarWidth = value
+                    ConfigStore.update { it.sidebarWidth = value }
+                    applySidebarConfigLive()
+                }
+            })
 
-            val barHeight = config.sidebarBarHeight.coerceIn(40, 200)
-            sliderSidebarHeight.value = barHeight.toFloat()
-            tvSidebarHeightValue.text = "$barHeight"
             sliderSidebarHeight.addOnChangeListener { _, value, fromUser ->
-                if (!fromUser) return@addOnChangeListener
-                tvSidebarHeightValue.text = "${value.toInt()}"
-                ConfigStore.update { it.sidebarBarHeight = value.toInt() }
-                applySidebarConfigLive()
+                if (fromUser) tvSidebarHeightValue.text = "${value.toInt()}"
+            }
+            sliderSidebarHeight.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) {}
+                override fun onStopTrackingTouch(slider: Slider) {
+                    val value = slider.value.toInt()
+                    tvSidebarHeightValue.text = "$value"
+                    config.sidebarBarHeight = value
+                    ConfigStore.update { it.sidebarBarHeight = value }
+                    applySidebarConfigLive()
+                }
+            })
+
+            renderSidebarConfig(config)
+        }
+    }
+
+    private fun renderSidebarConfig(live: Config) {
+        binding?.apply {
+            isApplyingConfig = true
+            try {
+                msSideBar.isChecked = live.launchSideBarAtBoot
+                msEnableSideBar.isChecked = live.enableSidebar
+                innerClSidebar.visibility = if (live.enableSidebar) View.VISIBLE else View.GONE
+
+                val transparency = live.sidebarTransparency.coerceIn(30, 100)
+                sliderTransparency.value = transparency.toFloat()
+                tvTransparencyValue.text = "$transparency"
+
+                val width = live.sidebarWidth.coerceIn(2, 16)
+                sliderSidebarWidth.value = width.toFloat()
+                tvSidebarWidthValue.text = "$width"
+
+                val barHeight = ((live.sidebarBarHeight.coerceIn(40, 200) / 5) * 5)
+                    .coerceIn(40, 200)
+                sliderSidebarHeight.value = barHeight.toFloat()
+                tvSidebarHeightValue.text = "$barHeight"
+            } finally {
+                isApplyingConfig = false
             }
         }
     }
@@ -298,6 +331,10 @@ class MainActivity : AppCompatActivity() {
         // current count even if an earlier callback was missed.
         YAMFManagerProxy.registerOpenCountListener(openCountListener)
         binding?.tvOpenCount?.text = YAMFManagerProxy.openWindowCount.toString()
+        runCatching { ConfigStore.read() }.getOrNull()?.let { live ->
+            config = live
+            renderSidebarConfig(live)
+        }
     }
 
     override fun onDestroy() {

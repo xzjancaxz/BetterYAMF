@@ -61,7 +61,18 @@ class AppListWindow :  LifecycleService() {
     var userId = 0
     private var apps: MutableList<AppInfo> = mutableListOf()
     private var showApps: MutableList<AppInfo> = mutableListOf()
+    private val userIds = mutableListOf<Int>()
+    private val userNames = mutableListOf<String>()
+    private val appLabels = HashMap<String, String>()
     private lateinit var rvAdapter: AppListAdapter
+
+    private fun labelKey(app: AppInfo): String =
+        "${app.userId}:${app.activityInfo.packageName}/${app.activityInfo.name}"
+
+    private fun labelFor(app: AppInfo): String =
+        appLabels[labelKey(app)] ?: runCatching {
+            app.activityInfo.loadLabel(packageManager).toString().lowercase(Locale.ROOT)
+        }.getOrDefault("")
     private lateinit var windowManager: WindowManager
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -163,25 +174,36 @@ class AppListWindow :  LifecycleService() {
 
                         override fun onAppListFinished() {
                             lifecycleScope.launch(Dispatchers.Main) {
-
-                                val userIds = apps.map { it.userId }.distinct()
-
-                                val userNames = userIds.map { id -> apps.firstOrNull { it.userId == id }?.userName ?: "Unknown" }
+                                // Resolve labels once off the main thread. The
+                                // user switch and search reuse this cache.
+                                val labels = withContext(Dispatchers.IO) {
+                                    val out = HashMap<String, String>()
+                                    apps.forEach { app ->
+                                        out[labelKey(app)] = runCatching {
+                                            app.activityInfo.loadLabel(packageManager).toString()
+                                                .lowercase(Locale.ROOT)
+                                        }.getOrDefault("")
+                                    }
+                                    out
+                                }
+                                appLabels.clear()
+                                appLabels.putAll(labels)
+                                userIds.clear()
+                                userIds.addAll(apps.map { it.userId }.distinct())
+                                userNames.clear()
+                                userNames.addAll(userIds.map { id ->
+                                    apps.firstOrNull { it.userId == id }?.userName ?: "Unknown"
+                                })
 
                                 if (userIds.isNotEmpty()) {
                                     val selectedUserId = userIds[0]
-                                    val selectedUserName = apps.firstOrNull { it.userId == selectedUserId }?.userName ?: "Unknown"
-
+                                    val selectedUserName = userNames[0]
                                     binding.btnUser.text = selectedUserName
-
                                     showApps = apps.filter { it.userId == selectedUserId }
-                                        .sortedBy {
-                                            it.activityInfo
-                                                .loadLabel(this@AppListWindow.packageManager).toString()
-                                                .lowercase(Locale.ROOT)
-                                        }
+                                        .sortedBy { labelFor(it) }
                                         .toMutableList()
                                 } else {
+                                    binding.btnUser.text = "Unknown"
                                     showApps.clear()
                                 }
 
@@ -197,11 +219,7 @@ class AppListWindow :  LifecycleService() {
                                             val filteredApps = if (query.isEmpty()) {
                                                 showApps
                                             } else {
-                                                showApps.filter {
-                                                    it.activityInfo.loadLabel(packageManager).toString()
-                                                        .lowercase(Locale.ROOT)
-                                                        .contains(query)
-                                                }
+                                                showApps.filter { labelFor(it).contains(query) }
                                             }
 
                                             withContext(Dispatchers.Main) {
@@ -243,16 +261,23 @@ class AppListWindow :  LifecycleService() {
                                     }
                                 }
 
-                                val longClickListener: (AppInfo) -> Unit = {
+                                val longClickListener: (AppInfo) -> Unit = { app ->
                                     lifecycleScope.launch(Dispatchers.IO) {
-                                        runCatching { iReyamfRepository.insertAppInfo(it) }
+                                        val added = runCatching {
+                                            iReyamfRepository.insertAppInfo(app)
+                                        }.getOrDefault(false)
+                                        withContext(Dispatchers.Main) {
+                                            vibratePhone(this@AppListWindow)
+                                            Toast.makeText(
+                                                this@AppListWindow,
+                                                getString(
+                                                    if (added) R.string.app_added_to_sidebar
+                                                    else R.string.favorites_full
+                                                ),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
                                     }
-                                    vibratePhone(this@AppListWindow)
-                                    Toast.makeText(
-                                        this@AppListWindow,
-                                        getString(R.string.app_added_to_sidebar),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
                                 }
 
                                 binding.rv.layoutManager = GridLayoutManager(this@AppListWindow, 4)
@@ -271,15 +296,20 @@ class AppListWindow :  LifecycleService() {
     }
 
     private fun onSelectUser(userId: Int) {
-        showApps = apps
-        showApps = showApps.filter { app -> app.userId == userId } as MutableList<AppInfo>
-        showApps.sortedBy {
-            it.activityInfo
-                .loadLabel(this@AppListWindow.packageManager).toString()
-                .lowercase(Locale.ROOT)
-        }.toMutableList()
-
-        rvAdapter.setData(showApps)
+        val index = userIds.indexOf(userId)
+        if (index >= 0) {
+            binding.btnUser.text = userNames.getOrElse(index) { "Unknown" }
+        }
+        showApps = apps.filter { it.userId == userId }
+            .sortedBy { labelFor(it) }
+            .toMutableList()
+        val query = binding.etSearch.text.toString().trim().lowercase(Locale.ROOT)
+        val filtered = if (query.isEmpty()) {
+            showApps
+        } else {
+            showApps.filter { labelFor(it).contains(query) }
+        }
+        rvAdapter.setData(filtered)
         rvAdapter.notifyDataSetChanged()
     }
 
@@ -289,6 +319,7 @@ class AppListWindow :  LifecycleService() {
 
     override fun onDestroy() {
         searchJob?.cancel()
+        runCatching { if (::rvAdapter.isInitialized) rvAdapter.dispose() }
         if (this::binding.isInitialized && this::windowManager.isInitialized) {
             runCatching { windowManager.removeView(binding.root) }
         }

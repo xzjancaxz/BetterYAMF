@@ -41,4 +41,6 @@ interface IYAMFManager {
     void getAppIcon(IAppIconCallback callback, in AppInfo appInfo);
 
     void collapseStatusBarPanel();
+
+    String getLauncherToken();
 }

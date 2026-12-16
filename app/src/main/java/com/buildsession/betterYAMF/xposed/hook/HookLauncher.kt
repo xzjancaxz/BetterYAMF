@@ -64,6 +64,10 @@ import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import java.lang.reflect.Proxy
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlin.math.min
 
 
@@ -89,6 +93,12 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private var isRegistered = false
     private var currentLauncherRef: java.lang.ref.WeakReference<Any>? = null
     private var pendingForceNormal = false
+    @Volatile private var bridgeToken: String? = null
+    @Volatile private var bridgeConnecting = false
+    private var bridgeAttempts = 0
+    private val bridgeExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "yamf-launcher-bridge").apply { isDaemon = true }
+    }
     private var configReceiverReady = false
     private var forceNormalReceiverReady = false
     private var hookRecentsEnabled = false
@@ -133,7 +143,9 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     // fixed default made the gesture impossible to arm after a cold boot.
     @Volatile private var configReceived = false
     private val nativeTransition = QuickstepWindowTransition { taskId ->
-        AndroidAppHelper.currentApplication().sendBroadcast(
+        val app = AndroidAppHelper.currentApplication() ?: return@QuickstepWindowTransition
+        sendSignedBridgeBroadcast(
+            app,
             Intent(YAMFManager.ACTION_OPEN_IN_YAMF).apply {
                 setPackage("android")
                 putExtra(YAMFManager.EXTRA_TASK_ID, taskId)
@@ -198,6 +210,87 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
             .onFailure { log(TAG, "EzXHelperInit.initZygote failed in launcher", it) }
     }
 
+    private fun hmacSha256Hex(secret: String, payload: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return mac.doFinal(payload.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    /**
+     * Obtains the per-boot bridge token from the BetterYAMF provider. The
+     * provider only answers launcher UIDs and returns the token through the
+     * already authenticated app<->system_server binder, so a third-party app
+     * cannot obtain it. Retries briefly while the app process starts.
+     */
+    private fun ensureBridge(app: android.app.Application, resetAttempts: Boolean = false) {
+        if (bridgeToken != null || bridgeConnecting) return
+        if (resetAttempts) bridgeAttempts = 0
+        if (bridgeAttempts >= 30) return
+        bridgeConnecting = true
+        bridgeExecutor.execute {
+            val token = runCatching {
+                val uri = android.net.Uri.parse(
+                    "content://com.buildsession.betterYAMF.ServiceProvider"
+                )
+                val bundle = app.contentResolver.call(uri, "launcher_link", null, null)
+                bundle?.getString("token")?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+            mMainHandler.post {
+                bridgeConnecting = false
+                if (token != null) {
+                    bridgeToken = token
+                    bridgeAttempts = 0
+                    runCatching { requestLauncherConfig(app, force = true) }
+                        .onFailure { log(TAG, "bridge config request failed", it) }
+                } else {
+                    bridgeAttempts++
+                    if (bridgeAttempts < 30) {
+                        mMainHandler.postDelayed({ ensureBridge(app) }, 500L)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isTrustedSystemBroadcast(intent: Intent): Boolean {
+        val expected = bridgeToken ?: return false
+        val received = intent.getStringExtra(YAMFManager.EXTRA_BRIDGE_TOKEN) ?: return false
+        return MessageDigest.isEqual(
+            received.toByteArray(Charsets.UTF_8),
+            expected.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    private fun signLauncherIntent(intent: Intent, token: String): Boolean {
+        return runCatching {
+            val timestamp = System.currentTimeMillis()
+            val nonce = java.util.UUID.randomUUID().toString()
+            val component = intent.getParcelableExtra(
+                YAMFManager.EXTRA_COMPONENT_NAME, ComponentName::class.java
+            )?.flattenToShortString() ?: ""
+            val userId = intent.getIntExtra(YAMFManager.EXTRA_USER_ID, 0)
+            val taskId = intent.getIntExtra(YAMFManager.EXTRA_TASK_ID, 0)
+            val source = intent.getIntExtra(YAMFManager.EXTRA_SOURCE, 0)
+            val payload = "${intent.action}|$component|$userId|$taskId|$source|$timestamp|$nonce"
+            val signature = hmacSha256Hex(token, payload)
+            intent.putExtra(YAMFManager.EXTRA_BRIDGE_TIMESTAMP, timestamp)
+            intent.putExtra(YAMFManager.EXTRA_BRIDGE_NONCE, nonce)
+            intent.putExtra(YAMFManager.EXTRA_BRIDGE_SIGNATURE, signature)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun sendSignedBridgeBroadcast(app: android.app.Application, intent: Intent): Boolean {
+        val token = bridgeToken
+        if (token == null) {
+            ensureBridge(app)
+            return false
+        }
+        if (!signLauncherIntent(intent, token)) return false
+        return runCatching { app.sendBroadcast(intent) }.isSuccess
+    }
+
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         runCatching { handleLoadPackageInner(lpparam) }
@@ -231,6 +324,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val service = param.thisObject as? android.app.Service ?: return
                     val app = service.application ?: return
                     runCatching {
+                        ensureBridge(app, resetAttempts = true)
                         ensureConfigReceiver(app)
                         ensureForceNormalReceiver(app)
                         if (!configReceived) requestLauncherConfig(app, force = true)
@@ -249,6 +343,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     if (!configReceiverReady || !forceNormalReceiverReady || !configReceived) {
                         val app = AndroidAppHelper.currentApplication()
                         if (app != null) {
+                            ensureBridge(app, resetAttempts = bridgeToken == null)
                             ensureConfigReceiver(app)
                             ensureForceNormalReceiver(app)
                             if (!configReceived) requestLauncherConfig(app)
@@ -473,6 +568,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     }
                     val app = activity.application
                     runCatching {
+                        ensureBridge(app, resetAttempts = true)
                         ensureConfigReceiver(app)
                         ensureForceNormalReceiver(app)
                         if (!configReceived) requestLauncherConfig(app)
@@ -483,41 +579,15 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }.onFailure { log(TAG, "Unable to hook Launcher.onCreate", it) }
     }
 
-    /**
-     * UIDs allowed to send a launcher broadcast. The module's own app sends
-     * configuration updates; system_server sends replies and force-normal
-     * events. Third-party apps are rejected by Binder sender UID.
-     */
-    private fun trustedLauncherSenderUids(
-        app: android.app.Application,
-        includeApp: Boolean
-    ): Set<Int> {
-        val allowed = mutableSetOf(Process.SYSTEM_UID, 0)
-        if (includeApp) {
-            runCatching {
-                app.packageManager.getPackageInfo(BuildConfig.APPLICATION_ID, 0)
-                    .applicationInfo?.uid
-            }.getOrNull()?.let(allowed::add)
-        }
-        return allowed
-    }
-
-    private fun isTrustedSender(receiver: BroadcastReceiver, allowed: Set<Int>): Boolean {
-        // getSentFromUid() exists from Android 14 (API 34). On older releases
-        // keep the previous cross-process behaviour so the launcher hooks keep
-        // working; the device reference for this module is Android 14.
-        if (Build.VERSION.SDK_INT < 34) return true
-        return receiver.sentFromUid in allowed
-    }
+    private fun hasValidBridgeToken(intent: Intent): Boolean = isTrustedSystemBroadcast(intent)
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     private fun ensureConfigReceiver(app: android.app.Application) {
         if (configReceiverReady) return
         runCatching {
-            val allowed = trustedLauncherSenderUids(app, includeApp = true)
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
-                    if (intent == null || !isTrustedSender(this, allowed)) return
+                    if (intent == null || !hasValidBridgeToken(intent)) return
                     applyLauncherConfig(intent)
                 }
             }
@@ -532,16 +602,19 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         requestLauncherConfig(app, force = true)
     }
 
-    // No package restriction here: a broadcast addressed to "android" from
-    // this process was not delivered on this ROM. The bare action reaches the
-    // system receiver. Retry while no config has arrived instead of sending
-    // it only once at the first touch.
     private fun requestLauncherConfig(app: android.app.Application, force: Boolean = false) {
         val now = SystemClock.uptimeMillis()
         if (!force && now - lastConfigRequestAt < 1500L) return
         lastConfigRequestAt = now
+        val token = bridgeToken
+        if (token == null) {
+            ensureBridge(app)
+            return
+        }
+        val intent = Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG)
+        if (!signLauncherIntent(intent, token)) return
         runCatching {
-            app.sendBroadcast(Intent(YAMFManager.ACTION_GET_LAUNCHER_CONFIG))
+            app.sendBroadcast(intent)
         }.onFailure { log(TAG, "config request failed", it) }
     }
 
@@ -549,10 +622,9 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private fun ensureForceNormalReceiver(app: android.app.Application) {
         if (forceNormalReceiverReady) return
         runCatching {
-            val allowed = trustedLauncherSenderUids(app, includeApp = true)
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
-                    if (intent == null || !isTrustedSender(this, allowed)) return
+                    if (intent == null || !hasValidBridgeToken(intent)) return
                     val launcher = currentLauncherRef?.get()
                     if (launcher == null) {
                         pendingForceNormal = true
@@ -572,6 +644,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     private fun applyLauncherConfig(intent: Intent) {
+        if (!hasValidBridgeToken(intent)) return
         gestureWindowWidth = intent.getIntExtra(EXTRA_WINDOW_WIDTH, 280).coerceIn(100, 2000)
         gestureWindowHeight = intent.getIntExtra(EXTRA_WINDOW_HEIGHT, 380).coerceIn(100, 4000)
         dropCorner = intent.getIntExtra(EXTRA_DROP_CORNER, 0).coerceIn(0, 3)
@@ -690,18 +763,25 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     // normal app: the same broadcast without it arrives and opens
                     // the window). The action alone reaches the system receiver;
                     // the request code keeps one PendingIntent per task.
+                    val app = AndroidAppHelper.currentApplication() ?: return@runCatching
+                    val token = bridgeToken
+                    if (token == null) {
+                        ensureBridge(app)
+                        return@runCatching
+                    }
                     val intent = Intent(YAMFManager.ACTION_OPEN_IN_YAMF).apply {
                         putExtra(YAMFManager.EXTRA_COMPONENT_NAME, component)
                         putExtra(YAMFManager.EXTRA_TASK_ID, taskId)
                         putExtra(YAMFManager.EXTRA_USER_ID, userId)
                         putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_RECENT)
                     }
+                    if (!signLauncherIntent(intent, token)) return@runCatching
                     val action = RemoteAction(
                         Icon.createWithBitmap(moduleIcon),
                         label,
                         "",
                         PendingIntent.getBroadcast(
-                            AndroidAppHelper.currentApplication(),
+                            app,
                             taskId,
                             intent,
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -728,29 +808,42 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         loadClass("com.android.launcher3.taskbar.TaskbarActivityContext").apply {
             findMethodOrNull { name == "startItemInfoActivity" }
                 ?.hookReplace {
-                    val infoIntent = it.args[0].invokeMethodAutoAs<Intent>("getIntent")!!
-                    val intent = Intent(YAMFManager.ACTION_OPEN_IN_YAMF).apply {
-                        setPackage("android")
-                        putExtra(YAMFManager.EXTRA_COMPONENT_NAME, infoIntent.component)
-                        putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_TASKBAR)
-                    }
-                    AndroidAppHelper.currentApplication().sendBroadcast(intent)
+                    runCatching {
+                        val infoIntent = it.args.getOrNull(0)
+                            ?.invokeMethodAutoAs<Intent>("getIntent")
+                            ?: return@runCatching
+                        val component = infoIntent.component ?: return@runCatching
+                        val app = AndroidAppHelper.currentApplication() ?: return@runCatching
+                        val intent = Intent(YAMFManager.ACTION_OPEN_IN_YAMF).apply {
+                            setPackage("android")
+                            putExtra(YAMFManager.EXTRA_COMPONENT_NAME, component)
+                            putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_TASKBAR)
+                        }
+                        sendSignedBridgeBroadcast(app, intent)
+                    }.onFailure { error -> log(TAG, "taskbar item click failed", error) }
                 }
             val classWorkspaceiteminfo =
                 loadClass("com.android.launcher3.model.data.WorkspaceItemInfo")
             findMethod { name == "onTaskbarIconClicked" }
                 .hookBefore {
-                    val tag = it.args[0].invokeMethodAuto("getTag")!!
-                    if (classWorkspaceiteminfo.isInstance(tag)) {
-                        val infoIntent = tag.invokeMethodAutoAs<Intent>("getIntent")!!
-                        val intent = Intent(YAMFManager.ACTION_OPEN_IN_YAMF).apply {
-                            setPackage("android")
-                            putExtra(YAMFManager.EXTRA_COMPONENT_NAME, infoIntent.component)
-                            putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_TASKBAR)
+                    runCatching {
+                        val tag = it.args.getOrNull(0)?.invokeMethodAuto("getTag")
+                            ?: return@runCatching
+                        if (classWorkspaceiteminfo.isInstance(tag)) {
+                            val infoIntent = tag.invokeMethodAutoAs<Intent>("getIntent")
+                                ?: return@runCatching
+                            val component = infoIntent.component ?: return@runCatching
+                            val app = AndroidAppHelper.currentApplication()
+                                ?: return@runCatching
+                            val intent = Intent(YAMFManager.ACTION_OPEN_IN_YAMF).apply {
+                                setPackage("android")
+                                putExtra(YAMFManager.EXTRA_COMPONENT_NAME, component)
+                                putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_TASKBAR)
+                            }
+                            sendSignedBridgeBroadcast(app, intent)
+                            it.result = Unit
                         }
-                        AndroidAppHelper.currentApplication().sendBroadcast(intent)
-                        it.result = Unit
-                    }
+                    }.onFailure { error -> log(TAG, "taskbar icon click failed", error) }
                 }
         }
 
@@ -809,7 +902,10 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                         putExtra(YAMFManager.EXTRA_USER_ID, userId)
                                         putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_POPUP)
                                     }
-                                    AndroidAppHelper.currentApplication().sendBroadcast(intent)
+                                    val app = AndroidAppHelper.currentApplication()
+                                    if (app != null) {
+                                        sendSignedBridgeBroadcast(app, intent)
+                                    }
                                     val target = XposedHelpers.getObjectField(
                                         shortcut, "mTarget"
                                     )

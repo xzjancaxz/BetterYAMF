@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.View
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.PopupMenu
@@ -21,6 +22,7 @@ import com.buildsession.betterYAMF.databinding.ActivitySettingBinding
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
 import com.buildsession.betterYAMF.manager.sidebar.SidebarService
 import com.buildsession.betterYAMF.common.model.Config as YAMFConfig
+import kotlin.math.roundToInt
 
 class SettingActivity : AppCompatActivity() {
 
@@ -48,6 +50,7 @@ class SettingActivity : AppCompatActivity() {
     }
 
     lateinit var config: YAMFConfig
+    private var isApplyingConfig = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,7 +67,7 @@ class SettingActivity : AppCompatActivity() {
 
     private fun initData() {
         binding?.apply {
-            config = gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java)
+            config = runCatching { ConfigStore.read() }.getOrElse { YAMFConfig() }
             if (Build.VERSION.SDK_INT >= API_37) config.windowMode = 0
             applyConfigToViews()
 
@@ -74,11 +77,15 @@ class SettingActivity : AppCompatActivity() {
                     .setMessage(R.string.reset_config_message)
                     .setNegativeButton(R.string.cancel, null)
                     .setPositiveButton(R.string.reset) { _, _ ->
-                        config = YAMFConfig().also {
+                        val defaults = YAMFConfig().also {
                             if (Build.VERSION.SDK_INT >= API_37) it.windowMode = 0
                         }
+                        GestureTuning.upPercent = null
+                        GestureTuning.sidePercent = null
+                        config = defaults
+                        YAMFManagerProxy.updateConfig(gson.toJson(defaults))
                         applyConfigToViews()
-                        YAMFManagerProxy.updateConfig(gson.toJson(config))
+                        pushLauncherConfig()
                         notifySidebarLive()
                     }
                     .show()
@@ -106,9 +113,11 @@ class SettingActivity : AppCompatActivity() {
             }
             btnWindowsfy.setOnClickListener {
                 PopupMenu(this@SettingActivity, btnWindowsfy).apply {
-                    listOf("Move Task", "Start Activity", "Hybrid").forEach { i ->
+                    listOf("Move Task", "Start Activity", "Hybrid").forEachIndexed { index, i ->
                         menu.add(i).setOnMenuItemClickListener {
                             btnWindowsfy.text = i
+                            config.windowfy = index
+                            ConfigStore.update { it.windowfy = index }
                             true
                         }
                     }
@@ -116,9 +125,11 @@ class SettingActivity : AppCompatActivity() {
             }
             btnSurface.setOnClickListener {
                 PopupMenu(this@SettingActivity, btnSurface).apply {
-                    listOf("Surface View", "Texture View").forEach { i ->
+                    listOf("Surface View", "Texture View").forEachIndexed { index, i ->
                         menu.add(i).setOnMenuItemClickListener {
                             btnSurface.text = i
+                            config.surfaceView = index
+                            ConfigStore.update { it.surfaceView = index }
                             true
                         }
                     }
@@ -138,6 +149,7 @@ class SettingActivity : AppCompatActivity() {
                                 btnWindowMode.text = i
                                 // This one was only changing the button label,
                                 // so the choice never reached the config.
+                                config.windowMode = index
                                 ConfigStore.update { it.windowMode = index }
                                 true
                             }
@@ -158,17 +170,33 @@ class SettingActivity : AppCompatActivity() {
                 if (!fromUser) return@addOnChangeListener
                 tvGestureUpValue.text = "${value.toInt()}%"
                 GestureTuning.upPercent = value.toInt()
-                ConfigStore.update { it.gestureUpPercent = value.toInt() }
-                pushLauncherConfig()
             }
+            sliderGestureUp.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) {}
+                override fun onStopTrackingTouch(slider: Slider) {
+                    val value = slider.value.toInt()
+                    tvGestureUpValue.text = "$value%"
+                    GestureTuning.upPercent = null
+                    ConfigStore.update { it.gestureUpPercent = value }
+                    pushLauncherConfig()
+                }
+            })
 
             sliderGestureSide.addOnChangeListener { _, value, fromUser ->
                 if (!fromUser) return@addOnChangeListener
                 tvGestureSideValue.text = "${value.toInt()}%"
                 GestureTuning.sidePercent = value.toInt()
-                ConfigStore.update { it.gestureSidePercent = value.toInt() }
-                pushLauncherConfig()
             }
+            sliderGestureSide.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) {}
+                override fun onStopTrackingTouch(slider: Slider) {
+                    val value = slider.value.toInt()
+                    tvGestureSideValue.text = "$value%"
+                    GestureTuning.sidePercent = null
+                    ConfigStore.update { it.gestureSidePercent = value }
+                    pushLauncherConfig()
+                }
+            })
 
             sliderAnimationSpeed.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
                 override fun onStartTrackingTouch(slider: Slider) {}
@@ -182,114 +210,165 @@ class SettingActivity : AppCompatActivity() {
 
     private fun applyConfigToViews() {
         binding?.apply {
-            if (Build.VERSION.SDK_INT >= API_37) config.windowMode = 0
-            etReduceDPI.setText(config.reduceDPI.toString())
-            btnFlags.text = config.flags.toString()
-            sColoerd.isChecked = config.coloredController
-            sShowIMEinWindow.isChecked = config.showImeInWindow
-            etSizeH.setText(config.defaultWindowHeight.toString())
-            etSizeW.setText(config.defaultWindowWidth.toString())
-            sHookLauncherHookRecents.isChecked = config.hookLauncher.hookRecents
-            sHookLauncherHookTaskbar.isChecked = config.hookLauncher.hookTaskbar
-            sHookLauncherHookPopup.isChecked = config.hookLauncher.hookPopup
-            sHookLauncherHookTransientTaskbar.isChecked = config.hookLauncher.hookTransientTaskbar
-            sForcePreventRelaunch.isChecked = config.forcePreventRelaunch
-            sliderRounded.value = config.windowRoundedCorner.toFloat()
-            sliderAnimationSpeed.value = config.animationSpeed
-            btnPositionCorners.text = cornerLabel(config.dropCorner)
-            btnPositionCorners.setOnClickListener {
-                val labels = listOf(
-                    getString(R.string.corner_top_right),
-                    getString(R.string.corner_top_left),
-                    getString(R.string.corner_bottom_right),
-                    getString(R.string.corner_bottom_left)
-                )
-                PopupMenu(this@SettingActivity, btnPositionCorners).apply {
-                    labels.forEachIndexed { index, label ->
-                        menu.add(label).setOnMenuItemClickListener {
-                            btnPositionCorners.text = label
-                            ConfigStore.update { it.dropCorner = index }
-                            pushLauncherConfig()
-                            true
-                        }
-                    }
-                }.show()
-            }
+            isApplyingConfig = true
+            try {
+                if (Build.VERSION.SDK_INT >= API_37) config.windowMode = 0
+                etReduceDPI.setText(config.reduceDPI.toString())
+                btnFlags.text = config.flags.toString()
+                sColoerd.isChecked = config.coloredController
+                sShowIMEinWindow.isChecked = config.showImeInWindow
+                etSizeH.setText(config.defaultWindowHeight.toString())
+                etSizeW.setText(config.defaultWindowWidth.toString())
+                sHookLauncherHookRecents.isChecked = config.hookLauncher.hookRecents
+                sHookLauncherHookTaskbar.isChecked = config.hookLauncher.hookTaskbar
+                sHookLauncherHookPopup.isChecked = config.hookLauncher.hookPopup
+                sHookLauncherHookTransientTaskbar.isChecked =
+                    config.hookLauncher.hookTransientTaskbar
+                sForcePreventRelaunch.isChecked = config.forcePreventRelaunch
 
-            sliderGestureUp.value = config.gestureUpPercent.toFloat()
-            tvGestureUpValue.text = "${config.gestureUpPercent}%"
-            sliderGestureSide.value = config.gestureSidePercent.toFloat()
-            tvGestureSideValue.text = "${config.gestureSidePercent}%"
-            tvRoundedValue.text = "${config.windowRoundedCorner}"
-            tvAnimationSpeedValue.text = if (config.animationSpeed == 5100f) getString(R.string.default_speed) else "${config.animationSpeed.toFloat()}"
-            btnSurface.text = when (config.surfaceView) {
-                0 -> "Surface View"
-                1 -> "Texture View"
-                else -> "Unavailable"
-            }
-            btnWindowMode.text = if (Build.VERSION.SDK_INT >= API_37) {
-                "${getString(R.string.window_mode_vd)} (API 37 Safe)"
-            } else {
-                when (config.windowMode) {
-                    0 -> getString(R.string.window_mode_vd)
-                    1 -> getString(R.string.window_mode_freeform)
+                val rounded = config.windowRoundedCorner.coerceIn(0, 50)
+                sliderRounded.value = rounded.toFloat()
+                tvRoundedValue.text = "$rounded"
+                val animationSpeed = ((config.animationSpeed.coerceIn(0f, 5100f) / 100f)
+                    .roundToInt() * 100).coerceIn(0, 5100)
+                sliderAnimationSpeed.value = animationSpeed.toFloat()
+                tvAnimationSpeedValue.text = if (animationSpeed == 5100) {
+                    getString(R.string.default_speed)
+                } else {
+                    "$animationSpeed"
+                }
+                btnPositionCorners.text = cornerLabel(config.dropCorner)
+                btnPositionCorners.setOnClickListener {
+                    val labels = listOf(
+                        getString(R.string.corner_top_right),
+                        getString(R.string.corner_top_left),
+                        getString(R.string.corner_bottom_right),
+                        getString(R.string.corner_bottom_left)
+                    )
+                    PopupMenu(this@SettingActivity, btnPositionCorners).apply {
+                        labels.forEachIndexed { index, label ->
+                            menu.add(label).setOnMenuItemClickListener {
+                                btnPositionCorners.text = label
+                                config.dropCorner = index
+                                ConfigStore.update { it.dropCorner = index }
+                                pushLauncherConfig()
+                                true
+                            }
+                        }
+                    }.show()
+                }
+
+                val gestureUp = config.gestureUpPercent.coerceIn(5, 50)
+                sliderGestureUp.value = gestureUp.toFloat()
+                tvGestureUpValue.text = "$gestureUp%"
+                val gestureSide = config.gestureSidePercent.coerceIn(10, 100)
+                sliderGestureSide.value = gestureSide.toFloat()
+                tvGestureSideValue.text = "$gestureSide%"
+                btnSurface.text = when (config.surfaceView) {
+                    0 -> "Surface View"
+                    1 -> "Texture View"
                     else -> "Unavailable"
                 }
-            }
-            btnWindowsfy.text = when (config.windowfy) {
-                0 -> "Move Task"
-                1 -> "Start Activity"
-                2 -> "Hybrid"
-                else -> "Unavailable"
-            }
-            btnSidebarOpenMode.text = when (config.sidebarOpenMode) {
-                1 -> getString(R.string.sidebar_open_swipe)
-                else -> getString(R.string.sidebar_open_tap)
-            }
-            btnSidebarOpenMode.setOnClickListener {
-                PopupMenu(this@SettingActivity, btnSidebarOpenMode).apply {
-                    val modes = listOf(
-                        getString(R.string.sidebar_open_tap),
-                        getString(R.string.sidebar_open_swipe)
-                    )
-                    modes.forEachIndexed { index, label ->
-                        menu.add(label).setOnMenuItemClickListener {
-                            btnSidebarOpenMode.text = label
-                            ConfigStore.update { it.sidebarOpenMode = index }
-                            notifySidebarLive()
-                            true
-                        }
+                btnWindowMode.text = if (Build.VERSION.SDK_INT >= API_37) {
+                    "${getString(R.string.window_mode_vd)} (API 37 Safe)"
+                } else {
+                    when (config.windowMode) {
+                        0 -> getString(R.string.window_mode_vd)
+                        1 -> getString(R.string.window_mode_freeform)
+                        else -> "Unavailable"
                     }
-                }.show()
-            }
+                }
+                btnWindowsfy.text = when (config.windowfy) {
+                    0 -> "Move Task"
+                    1 -> "Start Activity"
+                    2 -> "Hybrid"
+                    else -> "Unavailable"
+                }
+                btnSidebarOpenMode.text = when (config.sidebarOpenMode) {
+                    1 -> getString(R.string.sidebar_open_swipe)
+                    else -> getString(R.string.sidebar_open_tap)
+                }
+                btnSidebarOpenMode.setOnClickListener {
+                    PopupMenu(this@SettingActivity, btnSidebarOpenMode).apply {
+                        val modes = listOf(
+                            getString(R.string.sidebar_open_tap),
+                            getString(R.string.sidebar_open_swipe)
+                        )
+                        modes.forEachIndexed { index, label ->
+                            menu.add(label).setOnMenuItemClickListener {
+                                btnSidebarOpenMode.text = label
+                                config.sidebarOpenMode = index
+                                ConfigStore.update { it.sidebarOpenMode = index }
+                                notifySidebarLive()
+                                true
+                            }
+                        }
+                    }.show()
+                }
 
-            // These switches used to be saved only in onDestroy() and the
-            // launcher was never notified, so enabling a hook did nothing until
-            // the next reboot. Save and push the config on every change.
-            sHookLauncherHookRecents.setOnCheckedChangeListener { _, checked ->
-                ConfigStore.update { it.hookLauncher.hookRecents = checked }
-                pushLauncherConfig()
+                val focusSaver = View.OnFocusChangeListener { _, hasFocus ->
+                    if (!hasFocus && !isApplyingConfig) saveTextFields()
+                }
+                etReduceDPI.setOnFocusChangeListener(focusSaver)
+                etSizeH.setOnFocusChangeListener(focusSaver)
+                etSizeW.setOnFocusChangeListener(focusSaver)
+
+                // These switches used to be saved only in onDestroy() and the
+                // launcher was never notified, so enabling a hook did nothing until
+                // the next reboot. Save and push the config on every change.
+                sHookLauncherHookRecents.setOnCheckedChangeListener { _, checked ->
+                    if (isApplyingConfig) return@setOnCheckedChangeListener
+                    config.hookLauncher.hookRecents = checked
+                    ConfigStore.update { it.hookLauncher.hookRecents = checked }
+                    pushLauncherConfig()
+                }
+                sHookLauncherHookTaskbar.setOnCheckedChangeListener { _, checked ->
+                    if (isApplyingConfig) return@setOnCheckedChangeListener
+                    config.hookLauncher.hookTaskbar = checked
+                    ConfigStore.update { it.hookLauncher.hookTaskbar = checked }
+                    pushLauncherConfig()
+                }
+                sHookLauncherHookPopup.setOnCheckedChangeListener { _, checked ->
+                    if (isApplyingConfig) return@setOnCheckedChangeListener
+                    config.hookLauncher.hookPopup = checked
+                    ConfigStore.update { it.hookLauncher.hookPopup = checked }
+                    pushLauncherConfig()
+                }
+                sHookLauncherHookTransientTaskbar.setOnCheckedChangeListener { _, checked ->
+                    if (isApplyingConfig) return@setOnCheckedChangeListener
+                    config.hookLauncher.hookTransientTaskbar = checked
+                    ConfigStore.update { it.hookLauncher.hookTransientTaskbar = checked }
+                    pushLauncherConfig()
+                }
+                sColoerd.setOnCheckedChangeListener { _, checked ->
+                    if (isApplyingConfig) return@setOnCheckedChangeListener
+                    config.coloredController = checked
+                    ConfigStore.update { it.coloredController = checked }
+                }
+                sShowIMEinWindow.setOnCheckedChangeListener { _, checked ->
+                    if (isApplyingConfig) return@setOnCheckedChangeListener
+                    config.showImeInWindow = checked
+                    ConfigStore.update { it.showImeInWindow = checked }
+                }
+                sForcePreventRelaunch.setOnCheckedChangeListener { _, checked ->
+                    if (isApplyingConfig) return@setOnCheckedChangeListener
+                    config.forcePreventRelaunch = checked
+                    ConfigStore.update { it.forcePreventRelaunch = checked }
+                }
+            } finally {
+                isApplyingConfig = false
             }
-            sHookLauncherHookTaskbar.setOnCheckedChangeListener { _, checked ->
-                ConfigStore.update { it.hookLauncher.hookTaskbar = checked }
-                pushLauncherConfig()
-            }
-            sHookLauncherHookPopup.setOnCheckedChangeListener { _, checked ->
-                ConfigStore.update { it.hookLauncher.hookPopup = checked }
-                pushLauncherConfig()
-            }
-            sHookLauncherHookTransientTaskbar.setOnCheckedChangeListener { _, checked ->
-                ConfigStore.update { it.hookLauncher.hookTransientTaskbar = checked }
-                pushLauncherConfig()
-            }
-            sColoerd.setOnCheckedChangeListener { _, checked ->
-                ConfigStore.update { it.coloredController = checked }
-            }
-            sShowIMEinWindow.setOnCheckedChangeListener { _, checked ->
-                ConfigStore.update { it.showImeInWindow = checked }
-            }
-            sForcePreventRelaunch.setOnCheckedChangeListener { _, checked ->
-                ConfigStore.update { it.forcePreventRelaunch = checked }
+        }
+    }
+
+    private fun saveTextFields() {
+        binding?.apply {
+            ConfigStore.update { live ->
+                live.reduceDPI = etReduceDPI.text.toString().toIntOrNull() ?: live.reduceDPI
+                live.defaultWindowHeight =
+                    etSizeH.text.toString().toIntOrNull() ?: live.defaultWindowHeight
+                live.defaultWindowWidth =
+                    etSizeW.text.toString().toIntOrNull() ?: live.defaultWindowWidth
             }
         }
     }
@@ -317,35 +396,7 @@ class SettingActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        binding?.apply {
-            // Apply the fields this screen owns onto the live config instead of
-            // writing a whole copy that may be older than someone else's edit.
-            ConfigStore.update { live ->
-                live.reduceDPI = etReduceDPI.text.toString().toIntOrNull() ?: live.reduceDPI
-                live.flags = btnFlags.text.toString().toIntOrNull() ?: live.flags
-                live.surfaceView = when (btnSurface.text.toString()) {
-                    "Surface View" -> 0
-                    "Texture View" -> 1
-                    else -> 0
-                }
-                live.windowfy = when (btnWindowsfy.text.toString()) {
-                    "Move Task" -> 0
-                    "Start Activity" -> 1
-                    "Hybrid" -> 2
-                    else -> 0
-                }
-                live.windowMode = if (Build.VERSION.SDK_INT >= API_37) 0 else live.windowMode
-                live.coloredController = sColoerd.isChecked
-                live.showImeInWindow = sShowIMEinWindow.isChecked
-                live.defaultWindowHeight = etSizeH.text.toString().toIntOrNull() ?: live.defaultWindowHeight
-                live.defaultWindowWidth = etSizeW.text.toString().toIntOrNull() ?: live.defaultWindowWidth
-                live.hookLauncher.hookRecents = sHookLauncherHookRecents.isChecked
-                live.hookLauncher.hookTaskbar = sHookLauncherHookTaskbar.isChecked
-                live.hookLauncher.hookPopup = sHookLauncherHookPopup.isChecked
-                live.hookLauncher.hookTransientTaskbar = sHookLauncherHookTransientTaskbar.isChecked
-                live.forcePreventRelaunch = sForcePreventRelaunch.isChecked
-            }
-        }
+        if (binding != null && !isApplyingConfig) saveTextFields()
         // Keep the launcher in sync with whatever was saved when leaving.
         pushLauncherConfig()
     }

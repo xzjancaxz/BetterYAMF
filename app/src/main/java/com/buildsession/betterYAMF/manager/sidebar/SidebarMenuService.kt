@@ -55,6 +55,7 @@ import com.buildsession.betterYAMF.xposed.utils.vibratePhone
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -88,6 +89,8 @@ class SidebarMenuService() : LifecycleService() {
     private var menuAppAdapter: AppListAdapter? = null
     private val menuApps = mutableListOf<AppInfo>()
     private var favoriteCount = 0
+    private var favoriteFlowJob: Job? = null
+    private var isHiding = false
 
 
     private var colorString = "#FFFFFF"
@@ -117,6 +120,8 @@ class SidebarMenuService() : LifecycleService() {
      * stays attached while the app process is still alive.
      */
     override fun onDestroy() {
+        runCatching { rvAdapter.dispose() }
+        runCatching { menuAppAdapter?.dispose() }
         if (this::binding.isInitialized) {
             runCatching { windowManager.removeView(binding.root) }
         }
@@ -222,7 +227,7 @@ class SidebarMenuService() : LifecycleService() {
         binding.root.setOnClickListener {
             // The touch that opened the menu can still arrive at the brand new
             // full screen window and close it straight away. Ignore it.
-            if (SystemClock.uptimeMillis() - openedAt > 300) hideMenu()
+            if (!isHiding && SystemClock.uptimeMillis() - openedAt > 300) hideMenu()
         }
 
         binding.root.addOnLayoutChangeListener {  _, _, _, _, _, _, _, _, _ ->
@@ -250,10 +255,10 @@ class SidebarMenuService() : LifecycleService() {
 
         val longClickListener: (AppInfo) -> Unit = {
             lifecycleScope.launch(Dispatchers.IO) {
-                iReyamfRepository.deleteAppInfo(it)
+                runCatching { iReyamfRepository.deleteAppInfo(it) }
 
                 runOnMainThread {
-                    getSidebarApp()
+                    getSidebarApp(showLoading = false)
                 }
             }
         }
@@ -275,30 +280,45 @@ class SidebarMenuService() : LifecycleService() {
         binding.rvSideBarMenu.adapter = rvAdapter
 
         // The embedded app picker in the extra tool card.
-        val menuClick: (AppInfo) -> Unit = {
-            hideExtraTool()
-            hideMenu()
-            // The service dies with the menu and takes its lifecycle scope, so
-            // the launch runs on the main handler instead.
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                YAMFManagerProxy.createWindowUserspace(it)
-            }, 200)
+        val menuClick: (AppInfo) -> Unit = { app ->
+            if (!isHiding) {
+                hideExtraTool()
+                hideMenu()
+                // The service dies with the menu and takes its lifecycle scope, so
+                // the launch runs on the main handler instead.
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    YAMFManagerProxy.createWindowUserspace(app)
+                }, 200)
+            }
         }
 
         val menuLongClick: (AppInfo) -> Unit = {
             if (favoriteCount >= 10) {
                 Toast.makeText(this, getString(R.string.favorites_full), Toast.LENGTH_SHORT).show()
             } else {
-                CoroutineScope(Dispatchers.IO).launch {
-                    runCatching { iReyamfRepository.insertAppInfo(it) }
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val added = runCatching {
+                        iReyamfRepository.insertAppInfo(it)
+                    }.getOrDefault(false)
                     runOnMainThread {
-                        // Refresh the favorites immediately instead of waiting
-                        // for the menu to be closed and reopened.
+                        if (added) {
+                            vibratePhone(this@SidebarMenuService)
+                            Toast.makeText(
+                                this@SidebarMenuService,
+                                getString(R.string.app_added_to_sidebar),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            Toast.makeText(
+                                this@SidebarMenuService,
+                                getString(R.string.favorites_full),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        // Room Flow emits immediately; this also refreshes the loading state.
                         getSidebarApp(showLoading = false)
                     }
                 }
-                vibratePhone(this)
-                Toast.makeText(this, getString(R.string.app_added_to_sidebar), Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -324,6 +344,7 @@ class SidebarMenuService() : LifecycleService() {
 
     private fun showMenu() {
         if (!isShown) {
+            isHiding = false
             isShown = true
             binding.root.elevation = 8.dpToPx()
 
@@ -350,6 +371,8 @@ class SidebarMenuService() : LifecycleService() {
     }
 
     private fun hideMenu() {
+        if (isHiding) return
+        isHiding = true
         isShown = false
         setWindowFocusable(false)
         vibratePhone(this)
@@ -456,10 +479,16 @@ class SidebarMenuService() : LifecycleService() {
 
     private fun getSidebarApp(showLoading: Boolean = true) {
         if (showLoading) binding.cpiLoading.isVisible = true
-        lifecycleScope.launch {
-            iReyamfRepository.getAppInfoList().collect {
-                _showApp.value = it
+        if (favoriteFlowJob?.isActive != true) {
+            favoriteFlowJob = lifecycleScope.launch {
+                iReyamfRepository.getAppInfoList().collect {
+                    _showApp.value = it
+                }
             }
+        } else {
+            // Re-dispatch the latest favorites so opening the menu refreshes
+            // the grid without creating extra lingering collectors.
+            _showApp.value = _showApp.value
         }
     }
 
@@ -538,7 +567,7 @@ class SidebarMenuService() : LifecycleService() {
                     downY = event.rawY
                     startX = card.translationX
                     startY = card.translationY
-                    onRight = config.sidebarOnRight
+                    onRight = sideOnRight
                     true
                 }
 
@@ -580,6 +609,9 @@ class SidebarMenuService() : LifecycleService() {
 
         // Only the position is written here. Saving a whole config snapshot
         // would undo whatever was changed in the app meanwhile.
+        sideOnRight = onRight
+        config.sidebarOnRight = onRight
+        if (isLandscape()) config.landscapeY = y else config.portraitY = y
         ConfigStore.update { live ->
             if (isLandscape()) live.landscapeY = y else live.portraitY = y
             live.sidebarOnRight = onRight

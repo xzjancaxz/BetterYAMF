@@ -4,7 +4,8 @@ import com.buildsession.betterYAMF.common.model.AppInfo
 import kotlinx.coroutines.flow.Flow
 
 interface IReyamfRepository {
-    fun insertAppInfo(appInfo: AppInfo)
+    /** Returns false when the 10-favorite limit is already reached. */
+    fun insertAppInfo(appInfo: AppInfo): Boolean
 
     fun getAppInfoList(): Flow<List<AppInfo>>
 

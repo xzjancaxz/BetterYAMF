@@ -19,13 +19,23 @@ import com.buildsession.betterYAMF.xposed.IAppIconCallback
 import com.buildsession.betterYAMF.xposed.utils.componentName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AppListAdapter (
     private val onClick: (AppInfo) -> Unit,
     private val appList: ArrayList<AppInfo>,
     private val onLongClick: (AppInfo) -> Unit
 ) : RecyclerView.Adapter<AppListAdapter.ViewHolder>() {
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun dispose() {
+        ioScope.cancel()
+    }
 
     fun setData(items: List<AppInfo>?) {
         appList.apply {
@@ -44,12 +54,19 @@ class AppListAdapter (
 
     override fun getItemCount(): Int = appList.size
 
+    override fun onViewRecycled(holder: ViewHolder) {
+        super.onViewRecycled(holder)
+        holder.recycle()
+    }
+
     inner class ViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val binding = ItemAppBinding.bind(itemView)
         private var currentAppInfo: AppInfo? = null
+        private var loadJob: Job? = null
 
         fun bind(appInfo: AppInfo) {
             currentAppInfo = appInfo
+            loadJob?.cancel()
 
             binding.tvLabel.text = ""
             binding.ivIcon.setImageDrawable(null)
@@ -63,23 +80,30 @@ class AppListAdapter (
                 true
             }
 
-            CoroutineScope(Dispatchers.IO).launch {
-                val pm = binding.root.context.packageManager
+            val appContext = binding.root.context.applicationContext
+            loadJob = ioScope.launch {
+                val pm = appContext.packageManager
                 val icon = try {
                     pm.getActivityIcon(appInfo.activityInfo.componentName)
                 } catch (e: PackageManager.NameNotFoundException) {
-                    ContextCompat.getDrawable(binding.root.context, R.drawable.work_icon)
+                    ContextCompat.getDrawable(appContext, R.drawable.work_icon)
                 }
 
                 val label = appInfo.activityInfo.loadLabel(pm)
 
-                launch(Dispatchers.Main) {
+                withContext(Dispatchers.Main) {
                     if (currentAppInfo == appInfo) {
                         binding.ivIcon.setImageDrawable(icon)
                         binding.tvLabel.text = label
                     }
                 }
             }
+        }
+
+        fun recycle() {
+            currentAppInfo = null
+            loadJob?.cancel()
+            loadJob = null
         }
     }
 }
