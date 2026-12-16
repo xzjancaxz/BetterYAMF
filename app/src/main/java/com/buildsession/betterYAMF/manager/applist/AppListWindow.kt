@@ -233,7 +233,9 @@ class AppListWindow :  LifecycleService() {
                                 }
 
                                 val longClickListener: (AppInfo) -> Unit = {
-                                    iReyamfRepository.insertAppInfo(it)
+                                    lifecycleScope.launch(Dispatchers.IO) {
+                                        runCatching { iReyamfRepository.insertAppInfo(it) }
+                                    }
                                     vibratePhone(this@AppListWindow)
                                     Toast.makeText(
                                         this@AppListWindow,

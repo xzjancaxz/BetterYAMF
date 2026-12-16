@@ -59,6 +59,11 @@
     <string name="sidebar_transparency">Sidebar Transparency</string>
     <string name="_80">80</string>
     <string name="sidebar_width">Sidebar Width</string>
+    <string name="sidebar_height">Sidebar Bar Height</string>
+    <string name="_75">75</string>
+    <string name="sidebar_open_mode">Open Sidebar With</string>
+    <string name="sidebar_open_tap">Tap</string>
+    <string name="sidebar_open_swipe">Swipe inward</string>
     <string name="menu_search_hint">Search</string>
     <string name="favorites_full">Favorites are full (10)</string>
     <string name="drop_corner">Freeform Corner</string>

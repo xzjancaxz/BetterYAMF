@@ -9,11 +9,14 @@ import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.app.NotificationCompat
@@ -26,8 +29,15 @@ import com.buildsession.betterYAMF.databinding.SidebarLayoutBinding
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
 import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService.Companion.SERVICE_NOTIFICATION_ID
 import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService.Companion.SERVICE_NOTIF_CHANNEL_ID
+import com.buildsession.betterYAMF.xposed.utils.dpToPx
 import com.buildsession.betterYAMF.xposed.utils.vibratePhone
 import com.buildsession.betterYAMF.common.model.Config as YAMFConfig
+
+/** Lets the menu service show the bar again without restarting the service. */
+object SidebarBarBridge {
+    @Volatile
+    var showBar: (() -> Unit)? = null
+}
 
 class SidebarService : Service() {
 
@@ -36,6 +46,8 @@ class SidebarService : Service() {
         const val ACTION_APPLY_CONFIG = "com.buildsession.betterYAMF.action.APPLY_SIDEBAR_CONFIG"
         const val EXTRA_WIDTH = "sidebarWidth"
         const val EXTRA_TRANSPARENCY = "sidebarTransparency"
+        const val EXTRA_BAR_HEIGHT = "sidebarBarHeight"
+        const val EXTRA_OPEN_MODE = "sidebarOpenMode"
     }
 
     lateinit var config: YAMFConfig
@@ -43,11 +55,12 @@ class SidebarService : Service() {
     private lateinit var params : WindowManager.LayoutParams
     private lateinit var windowManager: WindowManager
     private var isServiceRunning = false
-
+    private var isDestroyedService = false
+    private var barAttached = false
+    private var menuOpenRequested = false
 
     var userId = 0
     private var orientation = 0
-    private var isShown = false
 
     private var colorString = "#FFFFFF"
 
@@ -60,10 +73,19 @@ class SidebarService : Service() {
             config.sidebarWidth = intent.getIntExtra(EXTRA_WIDTH, config.sidebarWidth)
             config.sidebarTransparency =
                 intent.getIntExtra(EXTRA_TRANSPARENCY, config.sidebarTransparency)
+            config.sidebarBarHeight =
+                intent.getIntExtra(EXTRA_BAR_HEIGHT, config.sidebarBarHeight)
+            config.sidebarOpenMode =
+                intent.getIntExtra(EXTRA_OPEN_MODE, config.sidebarOpenMode)
 
             colorString = sidebarColor(config.sidebarTransparency)
             binding.cvSideBar.setCardBackgroundColor(colorString.toColorInt())
             applyBarWidth()
+            applyBarHeight()
+            applyOpenMode()
+            if (barAttached) {
+                binding.root.post { applyStoredPosition() }
+            }
         }
         return START_STICKY
     }
@@ -74,8 +96,11 @@ class SidebarService : Service() {
      * it keeps floating (and a second one stacks on top when it is re-enabled).
      */
     override fun onDestroy() {
-        if (this::binding.isInitialized) {
+        isDestroyedService = true
+        SidebarBarBridge.showBar = null
+        if (this::binding.isInitialized && barAttached) {
             runCatching { windowManager.removeView(binding.root) }
+            barAttached = false
         }
         setServiceState(this, ServiceState.STOPPED)
         isServiceRunning = false
@@ -125,14 +150,18 @@ class SidebarService : Service() {
         // the left corner for a frame while the layout settles.
         binding.root.alpha = 0f
         windowManager.addView(binding.root, params)
+        barAttached = true
 
         orientation = if (isLandscape()) 1 else 0
 
         colorString = sidebarColor(config.sidebarTransparency)
 
         handleSidebar()
-
         applyBarWidth()
+        applyBarHeight()
+        applyOpenMode()
+
+        SidebarBarBridge.showBar = { showBarFromMenu() }
 
         // Both offsets need a measured view, so place the bar once it has one.
         binding.root.post { applyStoredPosition() }
@@ -155,15 +184,6 @@ class SidebarService : Service() {
     }
 
     private fun handleSidebar() {
-        // The bar is just a button now. Moving the sidebar is done from the
-        // handle inside the menu, so a tap here only opens it.
-        binding.clickMask.setOnClickListener {
-            vibratePhone(this)
-            startService(Intent(this, SidebarMenuService::class.java))
-            stopService()
-            isShown = false
-        }
-
         binding.rootSidebar.post {
             binding.cvSideBar.setCardBackgroundColor(colorString.toColorInt())
             applyMirror()
@@ -190,6 +210,119 @@ class SidebarService : Service() {
         binding.cvSideBar.layoutParams = binding.cvSideBar.layoutParams.apply { width = barWidth }
         binding.clickMask.layoutParams = binding.clickMask.layoutParams.apply { width = maskWidth }
         binding.root.requestLayout()
+    }
+
+    /** Applies the configured collapsed bar height (only the edge handle). */
+    private fun applyBarHeight() {
+        val density = resources.displayMetrics.density
+        val barHeight = (config.sidebarBarHeight.coerceIn(40, 200) * density).toInt().coerceAtLeast(1)
+        binding.cvSideBar.layoutParams = binding.cvSideBar.layoutParams.apply { height = barHeight }
+        binding.clickMask.layoutParams = binding.clickMask.layoutParams.apply { height = barHeight }
+        binding.root.requestLayout()
+    }
+
+    /** 0: tap the bar to open; 1: swipe inward from the edge. */
+    private fun applyOpenMode() {
+        val mask = binding.clickMask
+        mask.setOnClickListener(null)
+        mask.setOnTouchListener(null)
+        if (config.sidebarOpenMode == 1) {
+            val threshold = 24.dpToPx()
+            val verticalTolerance = 80.dpToPx()
+            mask.setOnTouchListener(object : View.OnTouchListener {
+                var downX = 0f
+                var downY = 0f
+                var tracking = false
+
+                override fun onTouch(v: View, event: MotionEvent): Boolean {
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downX = event.rawX
+                            downY = event.rawY
+                            tracking = true
+                            return true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            if (!tracking) return true
+                            val dx = event.rawX - downX
+                            val dy = event.rawY - downY
+                            val inward = if (config.sidebarOnRight) -dx else dx
+                            // Early open once the swipe is clearly inward.
+                            if (inward >= threshold && kotlin.math.abs(dy) <= verticalTolerance) {
+                                tracking = false
+                                binding.root.post { openSidebarMenu() }
+                            }
+                            return true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            if (tracking) {
+                                val dx = event.rawX - downX
+                                val dy = event.rawY - downY
+                                val inward = if (config.sidebarOnRight) -dx else dx
+                                if (event.actionMasked == MotionEvent.ACTION_UP &&
+                                    inward >= threshold &&
+                                    kotlin.math.abs(dy) <= verticalTolerance
+                                ) {
+                                    binding.root.post { openSidebarMenu() }
+                                }
+                                tracking = false
+                            }
+                            return true
+                        }
+                    }
+                    return false
+                }
+            })
+        } else {
+            mask.setOnClickListener { binding.root.post { openSidebarMenu() } }
+        }
+    }
+
+    private fun openSidebarMenu() {
+        if (menuOpenRequested || isDestroyedService || !this::binding.isInitialized) return
+        menuOpenRequested = true
+        vibratePhone(this)
+        // Keep this service alive and only detach the bar window; the menu
+        // service will call SidebarBarBridge.showBar when it closes. This
+        // avoids the stop/start race that made the sidebar vanish after opening
+        // an app window or need many taps to reappear.
+        if (barAttached) {
+            runCatching { windowManager.removeView(binding.root) }
+            barAttached = false
+        }
+        runCatching {
+            startService(Intent(this, SidebarMenuService::class.java))
+        }.onFailure {
+            menuOpenRequested = false
+            showBarFromMenu()
+        }
+    }
+
+    private fun showBarFromMenu() {
+        Handler(Looper.getMainLooper()).post {
+            if (isDestroyedService || !this::binding.isInitialized) return@post
+            menuOpenRequested = false
+            val json = runCatching { YAMFManagerProxy.configJson }.getOrNull()
+            if (!json.isNullOrBlank() && json != "{}") {
+                runCatching { gson.fromJson(json, YAMFConfig::class.java) }.getOrNull()?.let {
+                    config = it
+                }
+            }
+            colorString = sidebarColor(config.sidebarTransparency)
+            binding.cvSideBar.setCardBackgroundColor(colorString.toColorInt())
+            applyBarWidth()
+            applyBarHeight()
+            applyOpenMode()
+            if (!barAttached) {
+                binding.root.alpha = 0f
+                runCatching { windowManager.addView(binding.root, params) }
+                    .onSuccess { barAttached = true }
+                    .onFailure { binding.root.alpha = 1f }
+            } else {
+                binding.root.visibility = View.VISIBLE
+            }
+            binding.root.post { applyStoredPosition() }
+        }
     }
 
     private fun isLandscape(): Boolean =

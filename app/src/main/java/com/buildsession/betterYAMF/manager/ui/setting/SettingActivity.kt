@@ -19,6 +19,7 @@ import com.buildsession.betterYAMF.common.pushLauncherConfig
 import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.databinding.ActivitySettingBinding
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
+import com.buildsession.betterYAMF.manager.sidebar.SidebarService
 import com.buildsession.betterYAMF.common.model.Config as YAMFConfig
 
 class SettingActivity : AppCompatActivity() {
@@ -78,6 +79,7 @@ class SettingActivity : AppCompatActivity() {
                         }
                         applyConfigToViews()
                         YAMFManagerProxy.updateConfig(gson.toJson(config))
+                        notifySidebarLive()
                     }
                     .show()
             }
@@ -240,6 +242,26 @@ class SettingActivity : AppCompatActivity() {
                 2 -> "Hybrid"
                 else -> "Unavailable"
             }
+            btnSidebarOpenMode.text = when (config.sidebarOpenMode) {
+                1 -> getString(R.string.sidebar_open_swipe)
+                else -> getString(R.string.sidebar_open_tap)
+            }
+            btnSidebarOpenMode.setOnClickListener {
+                PopupMenu(this@SettingActivity, btnSidebarOpenMode).apply {
+                    val modes = listOf(
+                        getString(R.string.sidebar_open_tap),
+                        getString(R.string.sidebar_open_swipe)
+                    )
+                    modes.forEachIndexed { index, label ->
+                        menu.add(label).setOnMenuItemClickListener {
+                            btnSidebarOpenMode.text = label
+                            ConfigStore.update { it.sidebarOpenMode = index }
+                            notifySidebarLive()
+                            true
+                        }
+                    }
+                }.show()
+            }
 
             // These switches used to be saved only in onDestroy() and the
             // launcher was never notified, so enabling a hook did nothing until
@@ -270,6 +292,18 @@ class SettingActivity : AppCompatActivity() {
                 ConfigStore.update { it.forcePreventRelaunch = checked }
             }
         }
+    }
+
+    private fun notifySidebarLive() {
+        val live = ConfigStore.read()
+        if (!live.enableSidebar) return
+        val intent = Intent(this, SidebarService::class.java)
+            .setAction(SidebarService.ACTION_APPLY_CONFIG)
+            .putExtra(SidebarService.EXTRA_WIDTH, live.sidebarWidth)
+            .putExtra(SidebarService.EXTRA_TRANSPARENCY, live.sidebarTransparency)
+            .putExtra(SidebarService.EXTRA_BAR_HEIGHT, live.sidebarBarHeight)
+            .putExtra(SidebarService.EXTRA_OPEN_MODE, live.sidebarOpenMode)
+        runCatching { startService(intent) }
     }
 
     private fun cornerLabel(corner: Int): String = getString(

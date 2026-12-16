@@ -16,9 +16,9 @@ class ReyamfRepository @Inject constructor(
     private val localDataSource: LocalDataSource
 ) : IReyamfRepository {
     override fun insertAppInfo(appInfo: AppInfo) {
-        CoroutineScope(Dispatchers.IO).launch {
-            localDataSource.insertAppInfo(DataMapper.appInfoToEntity(appInfo))
-        }
+        // Callers run this off the main thread; keeping it synchronous lets
+        // them refresh the sidebar list immediately after the row is written.
+        localDataSource.insertAppInfo(DataMapper.appInfoToEntity(appInfo))
     }
 
     override fun getAppInfoList(): Flow<List<AppInfo>> =

@@ -70,6 +70,8 @@ object YAMFManagerProxy : IYAMFManager, DeathRecipient {
         service?.updateConfig(newConfig)
     }
 
+    override fun getOpenWindowCount(): Int = service?.openWindowCount ?: 0
+
     override fun registerOpenCountListener(iOpenCountListener: IOpenCountListener) {
         service?.registerOpenCountListener(iOpenCountListener)
     }

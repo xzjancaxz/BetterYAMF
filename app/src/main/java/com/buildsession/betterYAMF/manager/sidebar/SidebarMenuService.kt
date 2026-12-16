@@ -56,6 +56,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 import javax.inject.Inject
 import com.buildsession.betterYAMF.common.model.Config as YAMFConfig
 
@@ -94,6 +95,7 @@ class SidebarMenuService() : LifecycleService() {
     private val showApp: LiveData<List<AppInfo>> = _showApp
 
     private var isServiceRunning = false
+    private var barRestored = false
 
     override fun onBind(intent: Intent): IBinder? {
         super.onBind(intent)
@@ -117,6 +119,7 @@ class SidebarMenuService() : LifecycleService() {
         if (this::binding.isInitialized) {
             runCatching { windowManager.removeView(binding.root) }
         }
+        restoreBar()
         setServiceState(this, ServiceState.STOPPED)
         isServiceRunning = false
         super.onDestroy()
@@ -128,6 +131,10 @@ class SidebarMenuService() : LifecycleService() {
         binding = SidebarMenuLayoutBinding.inflate(inflater)
 
         config = gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java)
+        binding.cvSideBarMenu.layoutParams = binding.cvSideBarMenu.layoutParams.apply {
+            width = 3.dpToPx().toInt()
+            height = config.sidebarBarHeight.coerceIn(40, 200).dpToPx().toInt().coerceAtLeast(1)
+        }
 
         params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -159,14 +166,6 @@ class SidebarMenuService() : LifecycleService() {
         binding.root.post {
             applyStoredPosition()
             handleSidebarDrag()
-            // The theme attribute is not what the card ends up showing once the
-            // material elevation tint is applied, so copy the card's colour.
-            runCatching {
-                binding.dragHandle.background = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = 8.dpToPx()
-                    setColor(binding.cvSideBarMenu.cardBackgroundColor.defaultColor)
-                }
-            }
         }
 
         showApp.observe(this) { sidebarApp ->
@@ -274,7 +273,14 @@ class SidebarMenuService() : LifecycleService() {
             if (favoriteCount >= 10) {
                 Toast.makeText(this, getString(R.string.favorites_full), Toast.LENGTH_SHORT).show()
             } else {
-                CoroutineScope(Dispatchers.IO).launch { iReyamfRepository.insertAppInfo(it) }
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching { iReyamfRepository.insertAppInfo(it) }
+                    runOnMainThread {
+                        // Refresh the favorites immediately instead of waiting
+                        // for the menu to be closed and reopened.
+                        getSidebarApp(showLoading = false)
+                    }
+                }
                 vibratePhone(this)
                 Toast.makeText(this, getString(R.string.app_added_to_sidebar), Toast.LENGTH_SHORT).show()
             }
@@ -318,7 +324,7 @@ class SidebarMenuService() : LifecycleService() {
             animateResize(
                 binding.cvSideBarMenu,
                 3.dpToPx().toInt(), 126.dpToPx().toInt(),
-                75.dpToPx().toInt(), 420.dpToPx().toInt(), this@SidebarMenuService
+                barHeightPx(), 420.dpToPx().toInt(), this@SidebarMenuService
             ) {
                 binding.sideBarMenu.visibility = View.VISIBLE
                 animateAlpha(binding.rvSideBarMenu, 0F, 1F)
@@ -340,7 +346,7 @@ class SidebarMenuService() : LifecycleService() {
                 animateResize(
                     binding.cvSideBarMenu,
                     126.dpToPx().toInt(), 3.dpToPx().toInt(),
-                    420.dpToPx().toInt(), 75.dpToPx().toInt(), this
+                    420.dpToPx().toInt(), barHeightPx(), this
                 ) {
                     binding.sideBarMenu.visibility = View.GONE
                     binding.cvSideBarMenu.setCardBackgroundColor(colorString.toColorInt())
@@ -355,7 +361,7 @@ class SidebarMenuService() : LifecycleService() {
             animateResize(
                 binding.cvSideBarMenu,
                 126.dpToPx().toInt(), 3.dpToPx().toInt(),
-                420.dpToPx().toInt(), 75.dpToPx().toInt(), this
+                420.dpToPx().toInt(), barHeightPx(), this
             ) {
                 binding.sideBarMenu.visibility = View.GONE
                 binding.cvSideBarMenu.setCardBackgroundColor(colorString.toColorInt())
@@ -416,17 +422,24 @@ class SidebarMenuService() : LifecycleService() {
         val query = binding.etMenuSearch.text.toString().trim().lowercase()
         val pm = packageManager
         val apps = synchronized(menuApps) { menuApps.toList() }
-        val filtered = if (query.isEmpty()) apps else apps.filter { app ->
+        val filtered = (if (query.isEmpty()) apps else apps.filter { app ->
             runCatching {
                 app.activityInfo.loadLabel(pm).toString().lowercase().contains(query)
             }.getOrDefault(false)
+        }).sortedBy { app ->
+            runCatching {
+                app.activityInfo.loadLabel(pm).toString().lowercase(Locale.ROOT)
+            }.getOrDefault("")
         }
         menuAppAdapter?.setData(filtered)
         menuAppAdapter?.notifyDataSetChanged()
     }
 
-    private fun getSidebarApp() {
-        binding.cpiLoading.isVisible = true
+    private fun barHeightPx(): Int =
+        config.sidebarBarHeight.coerceIn(40, 200).dpToPx().toInt().coerceAtLeast(1)
+
+    private fun getSidebarApp(showLoading: Boolean = true) {
+        if (showLoading) binding.cpiLoading.isVisible = true
         lifecycleScope.launch {
             iReyamfRepository.getAppInfoList().collect {
                 _showApp.value = it
@@ -467,6 +480,9 @@ class SidebarMenuService() : LifecycleService() {
         // whole list had been reversed.
         binding.rvSideBarMenu.layoutDirection = View.LAYOUT_DIRECTION_LTR
         binding.rvMenuApps.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        // The search field is inside the RTL-mirrored card; keep its cursor
+        // and text LTR so it doesn't appear on the opposite side.
+        binding.etMenuSearch.layoutDirection = View.LAYOUT_DIRECTION_LTR
 
         binding.root.alpha = 1f
     }
@@ -554,14 +570,28 @@ class SidebarMenuService() : LifecycleService() {
         }
     }
 
+    private fun restoreBar() {
+        if (barRestored) return
+        barRestored = true
+        // The bar service stays alive while this menu is open, so show it
+        // directly instead of stopping/restarting a service while the app is
+        // in the background (which could leave the sidebar without its bar).
+        val bridge = SidebarBarBridge.showBar
+        if (bridge != null) {
+            bridge.invoke()
+        } else if (runCatching { ConfigStore.read().enableSidebar }.getOrDefault(true)) {
+            runCatching { startService(Intent(this, SidebarService::class.java)) }
+        }
+    }
+
     private fun stopService() {
         try {
             windowManager.removeView(binding.root)
             stopSelf()
-            startService(Intent(this, SidebarService::class.java))
         } catch (e: Exception) {
             Log.d("reYAMF", "Sidebar killed")
         }
+        restoreBar()
         setServiceState(this, ServiceState.STOPPED)
     }
 }

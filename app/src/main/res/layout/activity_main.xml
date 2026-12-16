@@ -260,13 +260,44 @@
                             app:layout_constraintBottom_toBottomOf="@+id/sliderSidebarWidth"/>
 
                         <TextView
+                            android:id="@+id/tvSidebarHeight"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="20dp"
+                            android:text="@string/sidebar_height"
+                            app:layout_constraintStart_toStartOf="parent"
+                            app:layout_constraintTop_toBottomOf="@+id/sliderSidebarWidth" />
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/sliderSidebarHeight"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:stepSize="5"
+                            android:value="75"
+                            android:valueFrom="40"
+                            android:valueTo="200"
+                            app:layout_constraintEnd_toStartOf="@+id/tvSidebarHeightValue"
+                            app:layout_constraintTop_toBottomOf="@+id/tvSidebarHeight" />
+
+                        <TextView
+                            android:id="@+id/tvSidebarHeightValue"
+                            android:layout_width="wrap_content"
+                            android:layout_height="0dp"
+                            android:text="@string/_75"
+                            android:gravity="center"
+                            app:layout_constraintEnd_toEndOf="parent"
+                            app:layout_constraintTop_toTopOf="@+id/sliderSidebarHeight"
+                            app:layout_constraintBottom_toBottomOf="@+id/sliderSidebarHeight"/>
+
+                        <TextView
                             android:id="@+id/tvSidebarTransparency"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="@string/sidebar_transparency"
                             android:layout_marginTop="20dp"
                             app:layout_constraintStart_toStartOf="parent"
-                            app:layout_constraintTop_toBottomOf="@+id/sliderSidebarWidth" />
+                            app:layout_constraintTop_toBottomOf="@+id/sliderSidebarHeight" />
 
                         <com.google.android.material.slider.Slider
                             android:id="@+id/sliderTransparency"

@@ -3,6 +3,6 @@ package com.buildsession.betterYAMF.xposed;
 
 // Declare any non-default types here with import statements
 
-interface IOpenCountListener {
+oneway interface IOpenCountListener {
     void onUpdate(int count);
 }

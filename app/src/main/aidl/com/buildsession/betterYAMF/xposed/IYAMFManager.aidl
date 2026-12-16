@@ -22,6 +22,8 @@ interface IYAMFManager {
 
     void updateConfig(String newConfig);
 
+    int getOpenWindowCount();
+
     void registerOpenCountListener(IOpenCountListener iOpenCountListener);
 
     void unregisterOpenCountListener(IOpenCountListener iOpenCountListener);

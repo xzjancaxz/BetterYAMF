@@ -74,7 +74,6 @@ class MainActivity : AppCompatActivity() {
         setSupportActionBar(binding?.toolbar)
         supportActionBar?.setDisplayShowTitleEnabled(false)
 
-        YAMFManagerProxy.registerOpenCountListener(openCountListener)
         initUi()
 
         if (!Settings.canDrawOverlays(this)) {
@@ -199,6 +198,16 @@ class MainActivity : AppCompatActivity() {
                 ConfigStore.update { it.sidebarWidth = value.toInt() }
                 applySidebarConfigLive()
             }
+
+            val barHeight = config.sidebarBarHeight.coerceIn(40, 200)
+            sliderSidebarHeight.value = barHeight.toFloat()
+            tvSidebarHeightValue.text = "$barHeight"
+            sliderSidebarHeight.addOnChangeListener { _, value, fromUser ->
+                if (!fromUser) return@addOnChangeListener
+                tvSidebarHeightValue.text = "${value.toInt()}"
+                ConfigStore.update { it.sidebarBarHeight = value.toInt() }
+                applySidebarConfigLive()
+            }
         }
     }
 
@@ -212,6 +221,8 @@ class MainActivity : AppCompatActivity() {
             .setAction(SidebarService.ACTION_APPLY_CONFIG)
             .putExtra(SidebarService.EXTRA_WIDTH, live.sidebarWidth)
             .putExtra(SidebarService.EXTRA_TRANSPARENCY, live.sidebarTransparency)
+            .putExtra(SidebarService.EXTRA_BAR_HEIGHT, live.sidebarBarHeight)
+            .putExtra(SidebarService.EXTRA_OPEN_MODE, live.sidebarOpenMode)
         runCatching { startService(intent) }
     }
 
@@ -229,12 +240,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         return when(item.itemId) {
-            R.id.channel -> {
-                startActivity(Intent(Intent.ACTION_VIEW).apply {
-                    data = "https://t.me/+HjGegWE9jBM0N2Rl".toUri()
-                })
-                true
-            }
             R.id.open_app_list -> {
                 startService(Intent(this, AppListWindow::class.java))
                 true
@@ -245,7 +250,7 @@ class MainActivity : AppCompatActivity() {
             }
             R.id.github -> {
                 startActivity(Intent(Intent.ACTION_VIEW).apply {
-                    data = "https://github.com/JuanArton/reYAMF".toUri()
+                    data = "https://github.com/xzjancaxz/BetterYAMF".toUri()
                 })
                 true
             }
@@ -259,10 +264,6 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Intent.ACTION_VIEW).apply {
                     data = "https://duzhaokun123.github.io/donate.html".toUri()
                 })
-                true
-            }
-            R.id.current_to_window -> {
-                YAMFManagerProxy.currentToWindow()
                 true
             }
             else -> false
@@ -285,6 +286,14 @@ class MainActivity : AppCompatActivity() {
         } else {
             super.onActivityResult(requestCode, resultCode, data)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Register again so returning to the screen asks the service for the
+        // current count even if an earlier callback was missed.
+        YAMFManagerProxy.registerOpenCountListener(openCountListener)
+        binding?.tvOpenCount?.text = YAMFManagerProxy.openWindowCount.toString()
     }
 
     override fun onDestroy() {

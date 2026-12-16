@@ -42,6 +42,10 @@ data class Config(
     var sidebarTransparency: Int = 40,
     /* Width of the sidebar bar, in dp. */
     var sidebarWidth: Int = 6,
+    /* Height of the collapsed sidebar handle bar, in dp. */
+    var sidebarBarHeight: Int = 75,
+    /* 0: tap the collapsed bar, 1: swipe inward from the edge. */
+    var sidebarOpenMode: Int = 0,
     var windowRoundedCorner: Int = 10,
     /* Target corner for the freeform gesture: 0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left. */
     var dropCorner: Int = 2,

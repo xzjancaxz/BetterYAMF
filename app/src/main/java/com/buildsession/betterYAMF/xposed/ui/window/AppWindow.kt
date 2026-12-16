@@ -254,6 +254,8 @@ class AppWindow(
     private var smoothInsetX = 0
     private var smoothInsetY = 0
     private var smoothInsetReady = false
+    private var raiseScheduled = false
+    private var raiseInProgress = false
 
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -318,6 +320,15 @@ class AppWindow(
         }
         setupTouchableRegionListener()
         applyBottomBarBackground()
+        binding.root.onTouchEventListener = { event ->
+            val action = event.actionMasked
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (!isDestroyed && !YAMFManager.isTop(windowId)) {
+                    YAMFManager.moveToTop(windowId)
+                    scheduleRaiseWindow()
+                }
+            }
+        }
 
         // SurfaceView owns a separate compositor layer; the CardView's radius alone
         // cannot clip it. Extend the outline above the content to round only the bottom.
@@ -1141,8 +1152,53 @@ class AppWindow(
         if (isDestroyed) return
         // Never removeView/addView while the root view is dispatching a
         // MotionEvent: that detaches the SurfaceView mid-gesture and can throw
-        // inside system_server. Our own logical order is enough here.
+        // inside system_server. The actual overlay layer is raised afterwards
+        // from the posted scheduleRaiseWindow() call.
         YAMFManager.moveToTop(windowId)
+    }
+
+    /**
+     * Schedules raising this overlay window above the other YAMF windows once
+     * the current touch event has finished dispatching. Touching a lower window
+     * first lets its tap/drag complete, then brings it to the front.
+     */
+    private fun scheduleRaiseWindow() {
+        if (raiseScheduled || raiseInProgress || isDestroyed) return
+        raiseScheduled = true
+        binding.root.post {
+            raiseScheduled = false
+            if (!isDestroyed) raiseWindowToFront()
+        }
+    }
+
+    private fun raiseWindowToFront() {
+        if (isDestroyed || raiseInProgress) return
+        if (!binding.root.isAttachedToWindow) return
+        val currentParams = binding.root.layoutParams as? WindowManager.LayoutParams ?: return
+        raiseInProgress = true
+        runCatching {
+            smoothTouchListener?.let { listener ->
+                runCatching {
+                    XposedHelpers.callMethod(
+                        binding.root.viewTreeObserver,
+                        "removeOnComputeInternalInsetsListener",
+                        listener
+                    )
+                }
+            }
+            smoothTouchListener = null
+            // Overlay windows from the same process keep their creation order;
+            // re-adding the root is the supported way to move it on top.
+            Instances.windowManager.removeViewImmediate(binding.root)
+            Instances.windowManager.addView(binding.root, currentParams)
+            binding.root.post {
+                if (!isDestroyed) {
+                    setupTouchableRegionListener()
+                    binding.root.requestLayout()
+                }
+            }
+        }.onFailure { Log.w(TAG, "Unable to raise window above the others", it) }
+        raiseInProgress = false
     }
 
     private fun moveToTopIfNeed(event: MotionEvent) {
