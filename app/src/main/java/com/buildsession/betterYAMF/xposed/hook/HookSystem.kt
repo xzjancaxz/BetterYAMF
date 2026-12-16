@@ -208,6 +208,39 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
         }
 
         runCatching {
+            // Apps like Settings set HIDE_NON_SYSTEM_OVERLAY_WINDOWS, which makes
+            // WMS hide every third-party overlay globally (including the sidebar)
+            // even when the app is running inside a YAMF virtual display. Ignore
+            // that flag only for windows hosted on a YAMF-managed display so the
+            // sidebar stays usable while a floating window is open; normal
+            // windows on the main display keep the security behaviour.
+            val windowStateClass = XposedHelpers.findClass(
+                "com.android.server.wm.WindowState",
+                lpparam.classLoader
+            )
+            XposedBridge.hookAllMethods(
+                windowStateClass,
+                "hideNonSystemOverlayWindowsWhenVisible",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        runCatching {
+                            val windowState = param.thisObject ?: return@runCatching
+                            val displayId = XposedHelpers.callMethod(windowState, "getDisplayId") as? Int
+                                ?: return@runCatching
+                            if (displayId > 0 && YAMFManager.isManagedDisplay(displayId)) {
+                                param.result = false
+                            }
+                        }.onFailure {
+                            log(TAG, "hideNonSystemOverlayWindowsWhenVisible hook failed", it)
+                        }
+                    }
+                }
+            )
+        }.onFailure {
+            log(TAG, "Unable to hook WindowState.hideNonSystemOverlayWindowsWhenVisible", it)
+        }
+
+        runCatching {
             val activityRecordClass = XposedHelpers.findClass(
                 "com.android.server.wm.ActivityRecord",
                 lpparam.classLoader
