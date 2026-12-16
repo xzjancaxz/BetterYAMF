@@ -49,6 +49,12 @@ jobs:
           name: build-log-${{ github.run_number }}
           path: build.log
 
+      - name: Share build log on failure for diagnosis
+        if: steps.build.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload preview build.log --repo "$GITHUB_REPOSITORY" --clobber || true
+
       - name: Fail the job if the build failed
         if: steps.build.outcome == 'failure'
         run: exit 1
@@ -88,12 +94,8 @@ jobs:
           while IFS= read -r name; do
             [ -z "$name" ] && continue
             [ "$name" = "$keep" ] && continue
-            case "$name" in
-              *.apk)
-                echo "Deleting $name"
-                gh release delete-asset preview "$name" --repo "$GITHUB_REPOSITORY" --yes
-                ;;
-            esac
+            echo "Deleting $name"
+            gh release delete-asset preview "$name" --repo "$GITHUB_REPOSITORY" --yes
           done < names.txt
           echo "Remaining assets:"
           gh release view preview --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
