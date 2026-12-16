@@ -1,5 +1,67 @@
 # Changelog
 
+## Unreleased
+
+Security, reliability and maintainability audit follow-up.
+
+### Security and bridges
+- Replaced the broken broadcast UID check (`getSentFromUid` returns -1 on this
+  ROM) with a per-boot launcher bridge: the token is returned only to allowed
+  launcher UIDs through the app provider handshake and never placed in an
+  implicit broadcast; launcher requests are signed with HMAC-SHA256 plus a
+  single-use nonce/timestamp; config and force-normal broadcasts are
+  package-targeted and validated against the token. Unauthenticated broadcasts
+  from shell/third-party apps are ignored.
+- The app-to-module config provider now cleans up binder links and its
+  screenshot API validates SharedMemory size, filename and caller.
+- Sidebar/AppList overlays are non-exported; backup is disabled so local
+  favorites/config never leave the device.
+
+### Configuration and stability
+- Single ConfigValidator for load/update: flags, window mode/surface view,
+  sizes, corners, gestures, sidebar values, animation speed, hook booleans and
+  API 37 legacy window mode are clamped; malformed JSON falls back safely.
+- Legacy surface-view migration runs once from raw JSON (no double inversion);
+  config is written with temp+fsync+rename off the main thread.
+- Launcher bridge connections, config broadcasts and settings hot-swap work
+  after reboot; overlay exemption is limited to BetterYAMF's own overlay so
+  third-party overlays stay hidden for hosted apps.
+- R8 enabled for release with conservative keep rules for the Xposed module,
+  AIDL/Hilt/Room/Gson and reflection helpers; verified hooks, launcher bridge,
+  sidebar, capture/back/close on a minified release build (APK ~4.3 MB vs
+  ~16.9 MB debug).
+
+### Sidebar, favorites and settings
+- Room v5 uses stable package/class/user primary keys with a non-destructive
+  4→5 migration (verified on device with all 9 favorites preserved), a backup
+  table for unreadable legacy rows, transactional 10-favorite limit, reactive
+  Flow and off-main icon/label loading with cancellable jobs.
+- Sidebar drag side, closing guard, user picker sorting/switch/search label
+  cache, app-list favorite feedback and favorite real-time add/remove fixed.
+- Settings reset clears gesture overrides and pushes live config; launch/view
+  choices persist immediately; switches/sliders guard rendering loops and
+  save on release; MainActivity refreshes on resume; reboot dialog no longer
+  shows an inert "do it yourself" tip.
+- `BootReceiver` retries config readiness for a bounded ~5 s window; binder
+  callbacks finish immediately when the module is not linked, avoiding stuck
+  spinners.
+- Sidebar service intentionally has no persistent FGS notification (per user
+  decision); Android may stop it in the background, and launching the app or
+  rebooting restores it. Removed stale FGS/REORDER_TASKS/SCHEDULE_EXACT_ALARM
+  declarations and permissioncontroller scope entries.
+
+### Tooling and docs
+- Removed committed APKs, IDE/.kotlin logs and obsolete CurrentToFloating /
+  TopDisplayId code; removed unused dependencies and invalid Maven repo.
+- Release workflow validates tag format against Gradle version and CHANGELOG,
+  requires a fixed release keystore for tagged releases, sanitizes artifact
+  names, adds concurrency and gates lint; previews run tests/lint, use
+  concurrency and prune all stale assets. No build log is published.
+- README corrected (System Framework + launcher scope, no accessibility
+  service, local-only storage, controls, license/third-party notice); missing
+  Chinese translations completed.
+
+
 ## 1.5.3
 
 Sidebar and multi-window polish release.

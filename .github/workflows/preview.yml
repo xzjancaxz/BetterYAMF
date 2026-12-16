@@ -45,7 +45,7 @@ jobs:
         run: |
           set -o pipefail
           set +e
-          ./gradlew --no-daemon assembleDebug assembleRelease testDebugUnitTest lintDebug 2>&1 | tee build.log
+          ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug 2>&1 | tee build.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
             REPORT="app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt"
@@ -62,12 +62,6 @@ jobs:
         with:
           name: build-log-${{ github.run_number }}
           path: build.log
-
-      - name: Share build log on failure for diagnosis
-        if: steps.build.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload preview build.log --repo "$GITHUB_REPOSITORY" --clobber || true
 
       - name: Fail the job if the build failed
         if: steps.build.outcome == 'failure'
@@ -113,25 +107,3 @@ jobs:
           done < names.txt
           echo "Remaining assets:"
           gh release view preview --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
-
-      - name: Publish minified release test APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          BT="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)"
-          SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
-          [ -f "$SRC" ] || SRC="app/build/outputs/apk/release/app-release.apk"
-          test -f "$SRC"
-          KS="$HOME/.android/debug.keystore"
-          if [ ! -f "$KS" ]; then
-            keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          "$BT/zipalign" -f -p 4 "$SRC" "$RUNNER_TEMP/release-test-aligned.apk"
-          OUT="release-test-${{ github.run_number }}.apk"
-          "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
-            --ks-key-alias androiddebugkey --out "$OUT" "$RUNNER_TEMP/release-test-aligned.apk"
-          "$BT/apksigner" verify --print-certs "$OUT" | head -5
-          gh release upload preview "$OUT" --repo "$GITHUB_REPOSITORY" --clobber
