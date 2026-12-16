@@ -103,16 +103,8 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          set +e
-          ./gradlew --no-daemon assembleDebug 2>&1 | tee build.log
-          rc1=${PIPESTATUS[0]}
-          if [ "$rc1" -eq 0 ]; then
-            ./gradlew --no-daemon assembleRelease testDebugUnitTest lintDebug --stacktrace 2>&1 | tee -a build.log
-            rc=${PIPESTATUS[0]}
-          else
-            rc=$rc1
-          fi
-          exit "$rc"
+          set -o pipefail
+          ./gradlew assembleRelease testDebugUnitTest lintDebug --stacktrace 2>&1 | tee build.log
 
       - name: Upload diagnostic log to preview
         if: always() && github.ref == 'refs/heads/main'
