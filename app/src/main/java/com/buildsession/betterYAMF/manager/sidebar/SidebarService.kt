@@ -441,6 +441,14 @@ class SidebarService : Service() {
         if (Looper.myLooper() == Looper.getMainLooper()) action.run() else mainHandler.post(action)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!this::binding.isInitialized) return
+        orientation = if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) 1 else 0
+        if (!barAttached) return
+        binding.root.post { applyStoredPosition() }
+    }
+
     private fun isLandscape(): Boolean =
         resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
@@ -453,12 +461,12 @@ class SidebarService : Service() {
      */
     private fun applyStoredPosition() {
         val landscape = isLandscape()
-        val metrics = resources.displayMetrics
+        val (screenWidth, screenHeight) = SidebarGeometry.fullScreenSize(this)
         val viewWidth = binding.root.width
         val viewHeight = binding.root.height
 
-        params.x = SidebarGeometry.sideX(config.sidebarOnRight, viewWidth, metrics.widthPixels)
-        params.y = SidebarGeometry.clampY(configY(landscape), viewHeight, metrics.heightPixels)
+        params.x = SidebarGeometry.sideX(config.sidebarOnRight, viewWidth, screenWidth)
+        params.y = SidebarGeometry.clampY(configY(landscape), viewHeight, screenHeight)
 
         runCatching { windowManager.updateViewLayout(binding.root, params) }
         applyMirror()

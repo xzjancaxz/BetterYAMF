@@ -410,8 +410,9 @@ class SidebarMenuService() : LifecycleService() {
             val layout = binding.llSidebarMenu
             val params1 = layout.layoutParams as ConstraintLayout.LayoutParams
             val position = if (orientation == 0) config.portraitY else config.landscapeY
+            val (_, screenHeight) = SidebarGeometry.fullScreenSize(this)
             params1.topMargin =
-                (Resources.getSystem().displayMetrics.heightPixels/2 + position) - 75.dpToPx().toInt()
+                (screenHeight / 2 + position) - 75.dpToPx().toInt()
             layout.layoutParams = params1
 
             animateResize(
@@ -560,11 +561,11 @@ class SidebarMenuService() : LifecycleService() {
      */
     private fun applyStoredPosition(rightSide: Boolean = sideOnRight) {
         val landscape = isLandscape()
-        val metrics = resources.displayMetrics
+        val (screenWidth, screenHeight) = SidebarGeometry.fullScreenSize(this)
         val card = binding.llSidebarMenu
 
-        val maxX = (metrics.widthPixels - card.width).coerceAtLeast(0)
-        val maxY = (metrics.heightPixels - card.height).coerceAtLeast(0)
+        val maxX = (screenWidth - card.width).coerceAtLeast(0)
+        val maxY = (screenHeight - card.height).coerceAtLeast(0)
 
         val targetX = if (rightSide) maxX else 0
         val targetY = configY(landscape).coerceIn(0, maxY)
@@ -605,7 +606,7 @@ class SidebarMenuService() : LifecycleService() {
     private fun handleSidebarDrag() {
         val handle = binding.dragHandle
         val card = binding.llSidebarMenu
-        val metrics = resources.displayMetrics
+        val (screenWidth, screenHeight) = SidebarGeometry.fullScreenSize(this)
 
         var downX = 0f
         var downY = 0f
@@ -628,7 +629,7 @@ class SidebarMenuService() : LifecycleService() {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val maxY = (metrics.heightPixels - card.height - card.top).toFloat()
+                    val maxY = (screenHeight - card.height - card.top).toFloat()
                     card.translationY =
                         (startY + (event.rawY - downY)).coerceIn(-card.top.toFloat(), maxY)
 
@@ -637,7 +638,7 @@ class SidebarMenuService() : LifecycleService() {
                     val intendedX = startX + (event.rawX - downX)
                     val side = SidebarGeometry.isOnRight(
                         card.left + intendedX.toInt() + card.width / 2,
-                        metrics.widthPixels
+                        screenWidth
                     )
                     if (side != onRight) {
                         onRight = side
