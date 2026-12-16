@@ -27,6 +27,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.os.Binder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -70,6 +71,7 @@ import com.github.kyuubiran.ezxhelper.utils.invokeMethod
 import de.robv.android.xposed.XposedHelpers
 import com.google.android.material.color.MaterialColors
 import com.buildsession.betterYAMF.common.getAttr
+import com.buildsession.betterYAMF.common.model.Config
 import com.buildsession.betterYAMF.common.model.StartCmd
 import com.buildsession.betterYAMF.common.onException
 import com.buildsession.betterYAMF.common.runMain
@@ -78,7 +80,6 @@ import com.buildsession.betterYAMF.databinding.RightBackGestureOverlayBinding
 import com.buildsession.betterYAMF.databinding.WindowAppBinding
 import com.buildsession.betterYAMF.xposed.services.UserService
 import com.buildsession.betterYAMF.xposed.services.YAMFManager
-import com.buildsession.betterYAMF.xposed.services.YAMFManager.config
 import com.buildsession.betterYAMF.xposed.utils.AppInfoCache
 import com.buildsession.betterYAMF.xposed.utils.startAuto
 import com.buildsession.betterYAMF.xposed.utils.startActivity
@@ -100,6 +101,7 @@ import java.lang.reflect.Method
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.pow
@@ -132,9 +134,19 @@ class AppWindow(
     lateinit var bindingRightBackGesture: RightBackGestureOverlayBinding
     private lateinit var virtualDisplay: VirtualDisplay
     
+    /**
+     * Snapshot of the configuration taken when this window is created.
+     * Changing Settings/Config while a window is open must not mutate a live
+     * window's windowing mode, backend or geometry.
+     */
+    private val windowConfig: Config = YAMFManager.windowConfig.copy()
+
     var currentTaskId = startCmd?.taskId ?: -1
     private var isDestroyed = false
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val captureExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "yamf-capture").apply { isDaemon = true }
+    }
 
     private val rotationWatcher = RotationWatcher()
     private val screenRotationWatcher = object : IRotationWatcher.Stub() {
@@ -157,7 +169,7 @@ class AppWindow(
     private var halfWidth = 0
     private var halfHeight = 0
     lateinit var surfaceView: View
-    private var newDpi = (context.resources.displayMetrics.densityDpi - config.reduceDPI)
+    private var newDpi = (context.resources.displayMetrics.densityDpi - windowConfig.reduceDPI)
         .coerceAtLeast(72)
     private var textureSurface: Surface? = null
     private var bootstrapSurfaceTexture: SurfaceTexture? = null
@@ -218,6 +230,35 @@ class AppWindow(
         resizeCommitHandler.removeCallbacks(resizeCommitRunnable)
     }
 
+    /**
+     * Commits the VirtualDisplay size once after a collapse/expand/mini
+     * transition has finished, using the final measured surface view size.
+     * Intermediate animation frames must never resize the hosted display.
+     */
+    private fun commitFinalVirtualDisplaySize(attempt: Int = 0) {
+        binding.root.post {
+            if (isDestroyed || !::virtualDisplay.isInitialized || isCollapsed) return@post
+            val view = surfaceView
+            val w = view.width
+            val h = view.height
+            if (w <= 0 || h <= 0) {
+                if (attempt < 5 && !isDestroyed) {
+                    binding.root.postDelayed({ commitFinalVirtualDisplaySize(attempt + 1) }, 80L)
+                }
+                return@post
+            }
+            val targetW = if (isMini) w * 2 + halfWidth else w
+            val targetH = if (isMini) h * 2 + halfHeight else h
+            if (targetW > 0 && targetH > 0) resizeVirtualDisplay(targetW, targetH)
+        }
+    }
+
+    private fun finishWindowTransition(commitVd: Boolean = true) {
+        isWindowTransitioning = false
+        isResize = true
+        if (commitVd) commitFinalVirtualDisplaySize()
+    }
+
     private var params = WindowManager.LayoutParams()
     private var paramsBg = WindowManager.LayoutParams()
     private var keepInScreenAnimator: ValueAnimator? = null
@@ -256,6 +297,16 @@ class AppWindow(
     private var smoothInsetReady = false
     private var raiseScheduled = false
     private var raiseInProgress = false
+    /** True while collapse/mini/expand animations are resizing the card. */
+    private var isWindowTransitioning = false
+    private var leftGestureWindowAdded = false
+    private var legacyFrameInsetReady = false
+    private var legacyFrameInsetX = 0
+    private var legacyFrameInsetY = 0
+    private var rightGestureWindowAdded = false
+    private var rootWindowAdded = false
+    private var receiverRegistered = false
+    private var virtualDisplayReleased = false
 
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -298,12 +349,13 @@ class AppWindow(
             // behind and no window at all.
             runCatching { doInit() }.onFailure { error ->
                 Log.e(TAG, "doInit failed for display $displayId", error)
+                rollbackFailedInit()
             }
         }
     }
 
     private fun doInit() {
-        when(config.surfaceView) {
+        when(windowConfig.surfaceView) {
             0 -> {
                 surfaceView = binding.viewSurface
                 binding.viewTexture.visibility = View.GONE
@@ -324,7 +376,8 @@ class AppWindow(
             val action = event.actionMasked
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 if (!isDestroyed && !YAMFManager.isTop(windowId)) {
-                    YAMFManager.moveToTop(windowId)
+                    // Only schedule the real raise; the logical order is moved
+                    // after the overlay has actually been re-added on top.
                     scheduleRaiseWindow()
                 }
             }
@@ -334,7 +387,7 @@ class AppWindow(
         // cannot clip it. Extend the outline above the content to round only the bottom.
         surfaceView.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(view: View, outline: android.graphics.Outline) {
-                val radius = config.windowRoundedCorner.dpToPx()
+                val radius = windowConfig.windowRoundedCorner.dpToPx()
                 outline.setRoundRect(0, -radius.toInt(), view.width, view.height, radius)
             }
         }
@@ -369,7 +422,7 @@ class AppWindow(
             // SurfaceView also punches a hole in its parent. Its native radius must
             // match the UI radius, otherwise that hole stays rectangular.
             runCatching {
-                view.invokeMethod("setCornerRadius", args(config.windowRoundedCorner.dpToPx()), argTypes(Float::class.javaPrimitiveType!!))
+                view.invokeMethod("setCornerRadius", args(windowConfig.windowRoundedCorner.dpToPx()), argTypes(Float::class.javaPrimitiveType!!))
             }.onFailure { Log.w(TAG, "Surface corner radius unavailable", it) }
         }
 
@@ -398,8 +451,8 @@ class AppWindow(
         val dm = getRealScreenMetrics()
         val screenWidth = dm.widthPixels
         val screenHeight = dm.heightPixels
-        val windowWidth = config.defaultWindowWidth.dpToPx().toInt()
-        val windowHeight = config.defaultWindowHeight.dpToPx().toInt()
+        val windowWidth = windowConfig.defaultWindowWidth.dpToPx().toInt()
+        val windowHeight = windowConfig.defaultWindowHeight.dpToPx().toInt()
 
         params.apply {
             gravity = Gravity.TOP or Gravity.START
@@ -407,17 +460,16 @@ class AppWindow(
             // The virtual display is always created with the portrait base size;
             // the hosted app's orientation is followed by resizing the display
             // (see applyOrientation), never by rotating the window on creation.
-            orientation = 0
             when (rotation) {
                 Surface.ROTATION_0, Surface.ROTATION_180 -> {
-                    // Center horizontally, use config.portraitY if set, else center vertically with offset
+                    // Center horizontally, use windowConfig.portraitY if set, else center vertically with offset
                     x = (screenWidth - windowWidth) / 2
-                    y = if (config.portraitY != 0) config.portraitY else (screenHeight - windowHeight) / 2 - 80.dpToPx().toInt()
+                    y = if (windowConfig.portraitY != 0) windowConfig.portraitY else (screenHeight - windowHeight) / 2 - 80.dpToPx().toInt()
                 }
                 Surface.ROTATION_90, Surface.ROTATION_270 -> {
-                    // Center horizontally, use config.landscapeY if set, else center vertically
+                    // Center horizontally, use windowConfig.landscapeY if set, else center vertically
                     x = (screenWidth - windowWidth) / 2
-                    y = if (config.landscapeY != 0) config.landscapeY else (screenHeight - windowHeight) / 2
+                    y = if (windowConfig.landscapeY != 0) windowConfig.landscapeY else (screenHeight - windowHeight) / 2
                 }
                 else -> {
                     x = 0
@@ -452,6 +504,7 @@ class AppWindow(
         bindingLeftBackGesture.root.let {
             paramsBg.gravity = Gravity.START or Gravity.TOP
             Instances.windowManager.addView(bindingLeftBackGesture.root, paramsBg)
+            leftGestureWindowAdded = true
         }
 
         bindingRightBackGesture.root.let {
@@ -467,6 +520,7 @@ class AppWindow(
             paramsBgR.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             paramsBgR.gravity = Gravity.END or Gravity.TOP
             Instances.windowManager.addView(bindingRightBackGesture.root, paramsBgR)
+            rightGestureWindowAdded = true
         }
 
         // Mark the overlay window as a trusted overlay so touches passing
@@ -478,8 +532,12 @@ class AppWindow(
         }.onFailure { Log.w(TAG, "Unable to mark overlay window as trusted", it) }
         binding.root.let { layout ->
             Instances.windowManager.addView(layout, params)
+            rootWindowAdded = true
         }
-        binding.root.post { markSurfaceTrustedOverlay() }
+        binding.root.post {
+            markSurfaceTrustedOverlay()
+            refreshLegacyFrameInset()
+        }
         runCatching {
             Instances.iWindowManager.watchRotation(screenRotationWatcher, Display.DEFAULT_DISPLAY)
         }.onFailure { error ->
@@ -670,7 +728,7 @@ class AppWindow(
             // The task is being sent to the main display; closing the card must
             // not remove it.
             preserveHostedTaskOnDestroy = true
-            if (config.windowMode == 1) {
+            if (windowConfig.windowMode == 1) {
                 YAMFManager.smoothToFullscreen(currentTaskId)
                 binding.ibClose.callOnClick()
             } else {
@@ -734,9 +792,9 @@ class AppWindow(
 
         binding.clSuperLayout.visibility = View.GONE
 
-        if (config.windowMode == 0) { // Virtual Display
-            val initialWidth = config.defaultWindowWidth.dpToPx().toInt()
-            val initialHeight = config.defaultWindowHeight.dpToPx().toInt()
+        if (windowConfig.windowMode == 0) { // Virtual Display
+            val initialWidth = windowConfig.defaultWindowWidth.dpToPx().toInt()
+            val initialHeight = windowConfig.defaultWindowHeight.dpToPx().toInt()
             // Never request system decorations on the virtual display: WMS would
             // start its secondary launcher and wallpaper there, which showed up
             // as another screen flashing behind/inside the card before the app
@@ -784,24 +842,9 @@ class AppWindow(
             requestIgnoreOrientation()
             startOrientationFollower()
             binding.root.post(::attachRenderingSurfaceIfReady)
-            // Optional: this ROM does not publish the display_roll service, and the
-            // exception used to abort doInit() after the virtual display had already
-            // been created, leaving an orphan display and no window.
-            runCatching {
-                // This service is not published on every ROM (moto: "No service
-            // published for: display_roll"). Unguarded it aborted the whole
-            // window creation after the virtual display already existed, which
-            // left the moved task on an invisible display.
-            runCatching {
-                (Instances.windowManager as WindowManagerHidden).setDisplayImePolicy(
-                    displayId,
-                    if (config.showImeInWindow) WindowManagerHidden.DISPLAY_IME_POLICY_LOCAL
-                    else WindowManagerHidden.DISPLAY_IME_POLICY_FALLBACK_DISPLAY
-                )
-            }.onFailure { Log.w(TAG, "setDisplayImePolicy unavailable", it) }
-            }.onFailure { error ->
-                Log.w(TAG, "Unable to set the IME policy for display $displayId", error)
-            }
+            // WMS creates the DisplayContent a few frames after the virtual
+            // display is created; retry the IME policy until it takes effect.
+            applyImePolicy()
             
             (surfaceView as? TextureView)?.surfaceTextureListener = this
             (surfaceView as? SurfaceView)?.holder?.addCallback(this)
@@ -825,7 +868,7 @@ class AppWindow(
             binding.ibBarRotate.visibility = View.GONE
             binding.ibBarPin.visibility = View.GONE
             binding.cvParent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                if (config.windowMode == 1 && !isDestroyed) updateSmoothBounds()
+                if (windowConfig.windowMode == 1 && !isDestroyed) updateSmoothBounds()
             }
             binding.cvParent.post {
                 refreshSmoothWindowInset()
@@ -834,8 +877,9 @@ class AppWindow(
         }
         
         context.registerReceiver(broadcastReceiver, IntentFilter(ACTION_RESET_ALL_WINDOW), Context.RECEIVER_NOT_EXPORTED)
-        val width = config.defaultWindowWidth.dpToPx().toInt()
-        val height = config.defaultWindowHeight.dpToPx().toInt()
+        receiverRegistered = true
+        val width = windowConfig.defaultWindowWidth.dpToPx().toInt()
+        val height = windowConfig.defaultWindowHeight.dpToPx().toInt()
         surfaceView.updateLayoutParams {
             this.width = width
             this.height = height
@@ -868,17 +912,17 @@ class AppWindow(
             originalHeight = binding.cvBackground.height
             binding.cvBackground.visibility = View.VISIBLE
 
-            binding.cvBackground.radius = config.windowRoundedCorner.dpToPx()
+            binding.cvBackground.radius = windowConfig.windowRoundedCorner.dpToPx()
             binding.cvBackground.clipToOutline = true
             binding.cvParent.clipToOutline = true
-            binding.cvappIcon.radius = config.windowRoundedCorner.dpToPx()
+            binding.cvappIcon.radius = windowConfig.windowRoundedCorner.dpToPx()
 
 
-            binding.cvParent.radius = (config.windowRoundedCorner+2).dpToPx()
+            binding.cvParent.radius = (windowConfig.windowRoundedCorner+2).dpToPx()
             originalWidth = binding.cvParent.width
             originalHeight = binding.cvParent.height
             binding.cvParent.visibility = View.VISIBLE
-            if (config.windowMode == 1) {
+            if (windowConfig.windowMode == 1) {
                 binding.root.post {
                     if (!isDestroyed) {
                         refreshSmoothWindowInset()
@@ -929,7 +973,7 @@ class AppWindow(
     /** Updates chrome immediately when focus changes; replaces a permanent 500 ms polling loop. */
     fun updateFocusedDisplay(focusedDisplayId: Int) {
         if (isDestroyed || !::binding.isInitialized) return
-        val showGestures = config.windowMode == 0 && !isMini && !isCollapsed &&
+        val showGestures = windowConfig.windowMode == 0 && !isMini && !isCollapsed &&
             focusedDisplayId == displayId
         bindingLeftBackGesture.root.visibility = if (showGestures) View.VISIBLE else View.GONE
         bindingRightBackGesture.root.visibility = if (showGestures) View.VISIBLE else View.GONE
@@ -938,7 +982,7 @@ class AppWindow(
     }
 
     private fun applyBottomBarBackground() {
-        val radius = config.windowRoundedCorner.dpToPx().coerceAtLeast(0f)
+        val radius = windowConfig.windowRoundedCorner.dpToPx().coerceAtLeast(0f)
         binding.rlBarControllerBottom.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(0xFF17181C.toInt())
@@ -1038,6 +1082,75 @@ class AppWindow(
         runCatching { Instances.windowManager.updateViewLayout(binding.root, params) }
     }
 
+    private fun applyImePolicy(attempt: Int = 0) {
+        if (isDestroyed || virtualDisplayReleased || displayId <= 0) return
+        val desired = if (windowConfig.showImeInWindow) {
+            WindowManagerHidden.DISPLAY_IME_POLICY_LOCAL
+        } else {
+            WindowManagerHidden.DISPLAY_IME_POLICY_FALLBACK_DISPLAY
+        }
+        val applied = runCatching {
+            val wm = Instances.windowManager as WindowManagerHidden
+            wm.setDisplayImePolicy(displayId, desired)
+            val current = runCatching { wm.getDisplayImePolicy(displayId) }.getOrNull()
+            current == null || current == desired
+        }.getOrDefault(false)
+        if (!applied && attempt < 16 && !isDestroyed) {
+            binding.root.postDelayed({ applyImePolicy(attempt + 1) }, 80L)
+        }
+    }
+
+    private fun removeWindowViews() {
+        if (!::binding.isInitialized) return
+        if (rootWindowAdded) {
+            runCatching { Instances.windowManager.removeViewImmediate(binding.root) }
+            rootWindowAdded = false
+        }
+        if (leftGestureWindowAdded) {
+            runCatching { Instances.windowManager.removeViewImmediate(bindingLeftBackGesture.root) }
+            leftGestureWindowAdded = false
+        }
+        if (rightGestureWindowAdded) {
+            runCatching { Instances.windowManager.removeViewImmediate(bindingRightBackGesture.root) }
+            rightGestureWindowAdded = false
+        }
+    }
+
+    private fun rollbackFailedInit() {
+        if (isDestroyed) return
+        isDestroyed = true
+        cancelResizeCommit()
+        hostedTaskValidationToken++
+        mainScope.cancel()
+        runCatching { captureExecutor.shutdown() }
+        keepInScreenAnimator?.cancel()
+        xFlingAnimation?.cancel()
+        yFlingAnimation?.cancel()
+        if (::surfaceView.isInitialized) runCatching { surfaceView.animate().cancel() }
+        if (::binding.isInitialized) runCatching { binding.cvParent.animate().cancel() }
+        if (receiverRegistered) {
+            runCatching { context.unregisterReceiver(broadcastReceiver) }
+            receiverRegistered = false
+        }
+        runCatching { Instances.iWindowManager.removeRotationWatcher(rotationWatcher) }
+        runCatching { Instances.iWindowManager.removeRotationWatcher(screenRotationWatcher) }
+        if (::binding.isInitialized) {
+            smoothTouchListener?.let { listener ->
+                runCatching {
+                    XposedHelpers.callMethod(
+                        binding.root.viewTreeObserver,
+                        "removeOnComputeInternalInsetsListener",
+                        listener
+                    )
+                }
+            }
+            smoothTouchListener = null
+        }
+        YAMFManager.removeWindow(windowId)
+        releaseVirtualDisplayNow()
+        runMain { removeWindowViews() }
+    }
+
     fun onDestroy() {
         if (isDestroyed) return
         isDestroyed = true
@@ -1045,18 +1158,22 @@ class AppWindow(
         hostedTaskValidationToken++
 
         mainScope.cancel()
+        runCatching { captureExecutor.shutdown() }
         keepInScreenAnimator?.cancel()
         xFlingAnimation?.cancel()
         yFlingAnimation?.cancel()
-        surfaceView.animate().cancel()
-        binding.cvParent.animate().cancel()
+        if (::surfaceView.isInitialized) runCatching { surfaceView.animate().cancel() }
+        if (::binding.isInitialized) runCatching { binding.cvParent.animate().cancel() }
 
-        runCatching { context.unregisterReceiver(broadcastReceiver) }
+        if (receiverRegistered) {
+            runCatching { context.unregisterReceiver(broadcastReceiver) }
+            receiverRegistered = false
+        }
         runCatching { Instances.iWindowManager.removeRotationWatcher(rotationWatcher) }
         runCatching { Instances.iWindowManager.removeRotationWatcher(screenRotationWatcher) }
         
         YAMFManager.removeWindow(windowId)
-        if (config.windowMode == 0) {
+        if (windowConfig.windowMode == 0) {
             // Closing the card must close the app. Releasing the virtual display
             // alone makes WindowManager move the hosted task back to the main
             // display, so the app reappeared fullscreen behind the card. Remove
@@ -1067,7 +1184,26 @@ class AppWindow(
                 // Only remove the fixed hosted task. If it is already gone,
                 // never guess and delete another task that happens to be on
                 // this display.
-                val hostedTaskId = findHostedTask()?.taskId ?: 0
+                var hostedTaskId = findHostedTask()?.taskId ?: 0
+                if (hostedTaskId <= 0) {
+                    val configuredTaskId = startCmd?.taskId ?: -1
+                    if (configuredTaskId > 0 && hostedTaskExists(configuredTaskId)) {
+                        hostedTaskId = configuredTaskId
+                    }
+                }
+                if (hostedTaskId <= 0) {
+                    // A window opened from the app list may be closed before the
+                    // first task callback arrived. Only accept a single
+                    // non-home task that matches the requested component.
+                    val live = liveHostedTasks()
+                    val component = startCmd?.componentName
+                    if (live.size == 1 && component != null) {
+                        val task = live[0]
+                        val matches = task.topActivity?.packageName == component.packageName ||
+                            task.baseActivity?.packageName == component.packageName
+                        if (matches) hostedTaskId = task.taskId
+                    }
+                }
                 if (hostedTaskId > 0) {
                     closingTaskId = hostedTaskId
                     runCatching {
@@ -1103,33 +1239,32 @@ class AppWindow(
                 }.onFailure { Log.w(TAG, "Unable to remove smooth task $tid", it) }
             }
         }
-        smoothTouchListener?.let { listener ->
-            runCatching {
-                XposedHelpers.callMethod(
-                    binding.root.viewTreeObserver,
-                    "removeOnComputeInternalInsetsListener",
-                    listener
-                )
+        if (::binding.isInitialized) {
+            smoothTouchListener?.let { listener ->
+                runCatching {
+                    XposedHelpers.callMethod(
+                        binding.root.viewTreeObserver,
+                        "removeOnComputeInternalInsetsListener",
+                        listener
+                    )
+                }
             }
             smoothTouchListener = null
         }
         
-        runMain {
-            // Try unconditionally: between addView() and the first frame the view
-            // may not report isAttachedToWindow yet, and skipping the removal left
-            // an ownerless window on screen forever. runCatching covers the
-            // "not added" case safely.
-            runCatching { Instances.windowManager.removeViewImmediate(binding.root) }
-            runCatching { Instances.windowManager.removeViewImmediate(bindingLeftBackGesture.root) }
-            runCatching { Instances.windowManager.removeViewImmediate(bindingRightBackGesture.root) }
-        }
+        runMain { removeWindowViews() }
     }
 
     private fun releaseVirtualDisplayNow() {
-        textureSurface?.release()
+        if (virtualDisplayReleased) return
+        virtualDisplayReleased = true
+        runCatching { textureSurface?.release() }
         textureSurface = null
         releaseBootstrapSurface()
-        runCatching { virtualDisplay.release() }
+        if (::virtualDisplay.isInitialized) {
+            runCatching { virtualDisplay.surface = null }
+            runCatching { virtualDisplay.release() }
+        }
     }
 
     private fun releaseVirtualDisplayAfterTaskGone(taskId: Int) {
@@ -1183,7 +1318,7 @@ class AppWindow(
         if (!binding.root.isAttachedToWindow) return
         val currentParams = binding.root.layoutParams as? WindowManager.LayoutParams ?: return
         raiseInProgress = true
-        runCatching {
+        try {
             smoothTouchListener?.let { listener ->
                 runCatching {
                     XposedHelpers.callMethod(
@@ -1196,29 +1331,57 @@ class AppWindow(
             smoothTouchListener = null
             // Overlay windows from the same process keep their creation order;
             // re-adding the root is the supported way to move it on top.
-            Instances.windowManager.removeViewImmediate(binding.root)
-            Instances.windowManager.addView(binding.root, currentParams)
+            val removed = runCatching {
+                Instances.windowManager.removeViewImmediate(binding.root)
+            }.isSuccess
+            if (!removed) {
+                Log.w(TAG, "Unable to detach window for z-order raise")
+                binding.root.post {
+                    if (!isDestroyed) {
+                        setupTouchableRegionListener()
+                        binding.root.requestLayout()
+                    }
+                }
+                return
+            }
+            var restored = runCatching {
+                Instances.windowManager.addView(binding.root, currentParams)
+            }.isSuccess
+            if (!restored) {
+                Log.w(TAG, "Unable to re-add window above the others; retrying rollback")
+                restored = runCatching {
+                    Instances.windowManager.addView(binding.root, currentParams)
+                }.isSuccess
+            }
+            if (!restored) {
+                Log.e(TAG, "Window could not be restored after z-order raise; closing it")
+                binding.root.post { if (!isDestroyed) onDestroy() }
+                return
+            }
+            YAMFManager.moveToTop(windowId)
             binding.root.post {
                 if (!isDestroyed) {
                     setupTouchableRegionListener()
                     binding.root.requestLayout()
+                    runCatching { attachRenderingSurfaceIfReady() }
                 }
             }
-        }.onFailure { Log.w(TAG, "Unable to raise window above the others", it) }
-        raiseInProgress = false
+        } finally {
+            raiseInProgress = false
+        }
     }
 
     private fun moveToTopIfNeed(event: MotionEvent) {
         if (event.action == MotionEvent.ACTION_UP && YAMFManager.isTop(windowId).not()) {
-            moveToTop()
+            scheduleRaiseWindow()
         }
-        if (config.windowMode == 1) {
+        if (windowConfig.windowMode == 1) {
             updateSmoothBounds()
         }
     }
 
     private fun refreshSmoothWindowInset() {
-        if (config.windowMode != 1 || isDestroyed || !binding.root.isAttachedToWindow) return
+        if (windowConfig.windowMode != 1 || isDestroyed || !binding.root.isAttachedToWindow) return
         val rootLoc = IntArray(2)
         binding.root.getLocationOnScreen(rootLoc)
         val lp = binding.root.layoutParams as? WindowManager.LayoutParams ?: return
@@ -1232,7 +1395,7 @@ class AppWindow(
     }
 
     private fun updateSmoothBounds() {
-        if (config.windowMode != 1 || currentTaskId == -1 || isDestroyed) return
+        if (windowConfig.windowMode != 1 || currentTaskId == -1 || isDestroyed) return
         if (isMini || isCollapsed || isUserResizing) return
         if (!smoothInsetReady) refreshSmoothWindowInset()
         if (!smoothInsetReady) return
@@ -1281,7 +1444,7 @@ class AppWindow(
                             runCatching {
                                 val info = args[0]
                                 when {
-                                    config.windowMode == 1 -> {
+                                    windowConfig.windowMode == 1 -> {
                                         val region = android.graphics.Region()
                                         if (isCollapsed || isMini ||
                                             binding.clSuperLayout.visibility == View.VISIBLE
@@ -1349,7 +1512,7 @@ class AppWindow(
         val topActivity = taskInfo.topActivity ?: taskInfo.baseActivity ?: return
         val taskDescription = taskInfo.taskDescription
         val backgroundColor = taskDescription?.backgroundColor ?: Color.TRANSPARENT
-        val signature = "${taskInfo.taskId}:$topActivity:$backgroundColor:${config.coloredController}"
+        val signature = "${taskInfo.taskId}:$topActivity:$backgroundColor:${windowConfig.coloredController}"
         if (signature == lastTaskSignature) return
         lastTaskSignature = signature
 
@@ -1369,7 +1532,7 @@ class AppWindow(
         // background) would give a white top bar, which looks wrong next to the
         // dark window chrome. Keep the default dark header for those and only
         // tint the header for dark/coloured task backgrounds.
-        val useColoredHeader = config.coloredController && Color.alpha(backgroundColor) != 0 &&
+        val useColoredHeader = windowConfig.coloredController && Color.alpha(backgroundColor) != 0 &&
             !MaterialColors.isColorLight(headerColor)
         if (useColoredHeader) {
             binding.ibSuper.backgroundTintList = ColorStateList.valueOf(headerColor)
@@ -1407,7 +1570,7 @@ class AppWindow(
     }
 
     fun onTaskMovedToFront(taskInfo: ActivityManager.RunningTaskInfo) {
-        if (config.windowMode == 1) {
+        if (windowConfig.windowMode == 1) {
             // Smooth windows all have displayId 0; only track the task that
             // belongs to this overlay (bind a freshly launched one by component).
             if (currentTaskId == -1) {
@@ -1444,7 +1607,7 @@ class AppWindow(
     }
 
     fun onTaskDescriptionChanged(taskInfo: ActivityManager.RunningTaskInfo) {
-        if (config.windowMode == 1) {
+        if (windowConfig.windowMode == 1) {
             if (taskInfo.taskId != currentTaskId || !taskInfo.isVisible) return
             updateTask(taskInfo)
             return
@@ -1467,7 +1630,7 @@ class AppWindow(
      */
     fun onHostedTaskRemoval(taskId: Int, removedDisplayId: Int) {
         if (isDestroyed) return
-        if (config.windowMode == 1) {
+        if (windowConfig.windowMode == 1) {
             if (taskId == currentTaskId) onDestroy()
             return
         }
@@ -1495,7 +1658,7 @@ class AppWindow(
 
     /** Called by the task stack listener when the hosted smooth task leaves freeform. */
     fun onSmoothTaskLeftFreeform() {
-        if (isDestroyed || config.windowMode != 1) return
+        if (isDestroyed || windowConfig.windowMode != 1) return
         preserveHostedTaskOnDestroy = true
         onDestroy()
     }
@@ -1506,7 +1669,7 @@ class AppWindow(
      * known, which previously left only the display's navigation handle visible.
      */
     fun scheduleHostedTaskValidation(delayMs: Long = 300L) {
-        if (isDestroyed || config.windowMode != 0 || displayId <= 0) return
+        if (isDestroyed || windowConfig.windowMode != 0 || displayId <= 0) return
         val token = ++hostedTaskValidationToken
         mainScope.launch {
             delay(delayMs)
@@ -1533,7 +1696,7 @@ class AppWindow(
 
     /** Low-frequency fallback for ROMs that never deliver task removal callbacks. */
     fun startHostedTaskWatchdog() {
-        if (hostedTaskWatchdogStarted || isDestroyed || config.windowMode != 0 || displayId <= 0) return
+        if (hostedTaskWatchdogStarted || isDestroyed || windowConfig.windowMode != 0 || displayId <= 0) return
         hostedTaskWatchdogStarted = true
         mainScope.launch {
             delay(2500L)
@@ -1596,7 +1759,7 @@ class AppWindow(
     // ---------------------------------------------------------------------------
 
     private fun startOrientationFollower() {
-        if (orientationFollowerStarted || config.windowMode != 0) return
+        if (orientationFollowerStarted || windowConfig.windowMode != 0) return
         orientationFollowerStarted = true
         // WMS creates the DisplayContent for a new virtual display a few frames
         // after createVirtualDisplay() returns. The first call then hit
@@ -1622,7 +1785,7 @@ class AppWindow(
 
     /** Freezes the rotation of the virtual display; safe to call repeatedly. */
     private fun requestIgnoreOrientation() {
-        if (config.windowMode != 0 || displayId <= 0) return
+        if (windowConfig.windowMode != 0 || displayId <= 0) return
         runCatching {
             Instances.iWindowManager.setIgnoreOrientationRequest(displayId, true)
         }.onSuccess {
@@ -1679,7 +1842,7 @@ class AppWindow(
      * the display upright (no SurfaceFlinger rotation involved).
      */
     private fun followHostedOrientation() {
-        if (isDestroyed || config.windowMode != 0 || !::virtualDisplay.isInitialized) return
+        if (isDestroyed || windowConfig.windowMode != 0 || !::virtualDisplay.isInitialized) return
         if (!ignoreOrientationApplied) return
         if (isMini || isCollapsed || isPinned || isUserResizing) return
         val appOrientation = hostedAppOrientation() ?: return
@@ -1699,7 +1862,7 @@ class AppWindow(
 
     /** Resizes the virtual display and the card to portrait (0) or landscape (1). */
     private fun applyOrientation(target: Int) {
-        if (isDestroyed || config.windowMode != 0 || !::virtualDisplay.isInitialized) return
+        if (isDestroyed || windowConfig.windowMode != 0 || !::virtualDisplay.isInitialized) return
         if (isPinned || isUserResizing) return
         if (target == orientation) return
         val currentRotation = runCatching { virtualDisplay.display.rotation }
@@ -1710,8 +1873,8 @@ class AppWindow(
             requestIgnoreOrientation()
             return
         }
-        val fallbackW = config.defaultWindowWidth.dpToPx().toInt()
-        val fallbackH = config.defaultWindowHeight.dpToPx().toInt()
+        val fallbackW = windowConfig.defaultWindowWidth.dpToPx().toInt()
+        val fallbackH = windowConfig.defaultWindowHeight.dpToPx().toInt()
         val curW = if (lastSurfaceWidth > 0) lastSurfaceWidth else
             (surfaceView.layoutParams?.width?.takeIf { it > 0 } ?: fallbackW)
         val curH = if (lastSurfaceHeight > 0) lastSurfaceHeight else
@@ -1762,7 +1925,7 @@ class AppWindow(
 
     /** Header button: force the card to the other orientation. */
     private fun manualRotate() {
-        if (isDestroyed || config.windowMode != 0 || isMini || isCollapsed || isPinned) return
+        if (isDestroyed || windowConfig.windowMode != 0 || isMini || isCollapsed || isPinned) return
         if (!::virtualDisplay.isInitialized) return
         val target = if (orientation == 0) 1 else 0
         val appOrientation = hostedAppOrientation()
@@ -1846,13 +2009,14 @@ class AppWindow(
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-        if (isDestroyed || width <= 0 || height <= 0) return
+        if (isDestroyed || isWindowTransitioning || isCollapsed || width <= 0 || height <= 0) return
         val targetWidth = if (!isMini) width else width * 2 + halfWidth
         val targetHeight = if (!isMini) height else height * 2 + halfHeight
         if (!isMini) {
             halfWidth = width % 2
             halfHeight = height % 2
         }
+        if (targetWidth == lastSurfaceWidth && targetHeight == lastSurfaceHeight && lastSurfaceDpi == newDpi) return
         // Same coalescing as the SurfaceView path: while the user drags the
         // resize handles, commit once the size stabilises; otherwise apply the
         // new size now (throttled) like SurfaceHolder.Callback.surfaceChanged.
@@ -1874,8 +2038,10 @@ class AppWindow(
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-        if (::virtualDisplay.isInitialized) virtualDisplay.surface = null
-        textureSurface?.release()
+        if (!virtualDisplayReleased && ::virtualDisplay.isInitialized) {
+            runCatching { virtualDisplay.surface = null }
+        }
+        runCatching { textureSurface?.release() }
         textureSurface = null
         return true
     }
@@ -1887,8 +2053,15 @@ class AppWindow(
     private fun resizeVirtualDisplay(width: Int, height: Int) {
         if (isDestroyed || !::virtualDisplay.isInitialized || width <= 0 || height <= 0) return
         // Skip stale callbacks fired while the card relayouts after an
-        // orientation change.
-        if (SystemClock.uptimeMillis() < suppressResizeUntil) return
+        // orientation change, but retry once the suppression window ends so
+        // the final size is never lost.
+        val current = SystemClock.uptimeMillis()
+        if (current < suppressResizeUntil) {
+            resizeCommitHandler.postDelayed({
+                if (!isDestroyed) resizeVirtualDisplay(width, height)
+            }, suppressResizeUntil - current + 20L)
+            return
+        }
         // VirtualDisplay.resize() takes the base (unrotated) size. The display
         // rotation is normally frozen at 0, but keep the fallback consistent if
         // a ROM still rotated it.
@@ -1937,10 +2110,34 @@ class AppWindow(
         return width to height
     }
 
+    /**
+     * Overlay windows are positioned from the top-left of their content area,
+     * while getLocationOnScreen includes the system-bar/cutout offset. Cache
+     * that difference so drag clamps work in real screen coordinates.
+     */
+    private fun refreshLegacyFrameInset() {
+        if (windowConfig.windowMode != 0 || isDestroyed || !::binding.isInitialized) return
+        if (!binding.root.isAttachedToWindow) return
+        val loc = IntArray(2)
+        binding.root.getLocationOnScreen(loc)
+        val lp = binding.root.layoutParams as? WindowManager.LayoutParams ?: return
+        if (loc[0] == 0 && loc[1] == 0 && (lp.x != 0 || lp.y != 0)) return
+        legacyFrameInsetX = loc[0] - lp.x
+        legacyFrameInsetY = loc[1] - lp.y
+        legacyFrameInsetReady = true
+    }
+
+    private fun frameInset(): Pair<Int, Int> {
+        if (windowConfig.windowMode != 0) return 0 to 0
+        if (!legacyFrameInsetReady) refreshLegacyFrameInset()
+        return legacyFrameInsetX to legacyFrameInsetY
+    }
+
     private fun keepInScreenAfterRotation(rotation: Int, pass: Int = 0) {
         binding.root.postOnAnimation {
+            if (pass == 0) refreshLegacyFrameInset()
             keepInScreen(animate = false, expectedRotation = rotation)
-            if (pass == 0 && config.windowMode == 1) {
+            if (pass == 0 && windowConfig.windowMode == 1) {
                 binding.root.postDelayed({
                     if (!isDestroyed) {
                         refreshSmoothWindowInset()
@@ -1968,10 +2165,11 @@ class AppWindow(
             val windowWidth = if (isCollapsed) ballSize else binding.root.width
             val windowHeight = if (isCollapsed) ballSize else binding.root.height
 
-            val minX = 0
-            val minY = 0
-            val maxX = (screenWidth - windowWidth).coerceAtLeast(0)
-            val maxY = (screenHeight - windowHeight).coerceAtLeast(0)
+            val (insetX, insetY) = frameInset()
+            val minX = -insetX
+            val minY = -insetY
+            val maxX = (screenWidth - windowWidth - insetX).coerceAtLeast(minX)
+            val maxY = (screenHeight - windowHeight - insetY).coerceAtLeast(minY)
 
             val targetX = params.x.coerceIn(minX, maxX)
             val targetY = params.y.coerceIn(minY, maxY)
@@ -1993,7 +2191,7 @@ class AppWindow(
                         runCatching {
                             Instances.windowManager.updateViewLayout(binding.root, params)
                         }
-                        if (config.windowMode == 1) updateSmoothBounds()
+                        if (windowConfig.windowMode == 1) updateSmoothBounds()
                     }
                     start()
                 }
@@ -2003,7 +2201,7 @@ class AppWindow(
                 runCatching {
                     Instances.windowManager.updateViewLayout(binding.root, params)
                 }
-                if (config.windowMode == 1) updateSmoothBounds()
+                if (windowConfig.windowMode == 1) updateSmoothBounds()
             }
         }
     }
@@ -2022,9 +2220,10 @@ class AppWindow(
         val initialWindowHeight = binding.root.height
         val initialViewWidth = if (view.width > 0) view.width else startWidth
         val initialViewHeight = if (view.height > 0) view.height else startHeight
+        val (insetX, insetY) = frameInset()
         
-        val centerX = params.x + initialWindowWidth / 2
-        val centerY = params.y + initialWindowHeight / 2
+        val centerX = params.x + insetX + initialWindowWidth / 2
+        val centerY = params.y + insetY + initialWindowHeight / 2
 
         animateResize(
             view, startWidth, endWidth, startHeight, endHeight, context,
@@ -2039,11 +2238,16 @@ class AppWindow(
                 val currentWindowHeight = initialWindowHeight + (currentViewHeight - initialViewHeight)
                 
                 // Keep window within screen boundaries during resize
-                val targetX = centerX - currentWindowWidth / 2
-                val targetY = centerY - currentWindowHeight / 2
-                
-                currentParams.x = targetX.coerceIn(0, (screenWidth - currentWindowWidth).coerceAtLeast(0))
-                currentParams.y = targetY.coerceIn(0, (screenHeight - currentWindowHeight).coerceAtLeast(0))
+                val targetX = centerX - currentWindowWidth / 2 - insetX
+                val targetY = centerY - currentWindowHeight / 2 - insetY
+                val minX = -insetX
+                val minY = -insetY
+                currentParams.x = targetX.coerceIn(
+                    minX, (screenWidth - currentWindowWidth - insetX).coerceAtLeast(minX)
+                )
+                currentParams.y = targetY.coerceIn(
+                    minY, (screenHeight - currentWindowHeight - insetY).coerceAtLeast(minY)
+                )
                 
                 runCatching {
                     Instances.windowManager.updateViewLayout(binding.root, currentParams)
@@ -2058,6 +2262,8 @@ class AppWindow(
         xFlingAnimation?.cancel()
         yFlingAnimation?.cancel()
         cancelVirtualDisplayTouch()
+        cancelResizeCommit()
+        isWindowTransitioning = true
         isCollapsed = false
         isResize = false
 
@@ -2091,6 +2297,7 @@ class AppWindow(
                     bindingLeftBackGesture.root.visibility = View.VISIBLE
                     bindingRightBackGesture.root.visibility = View.VISIBLE
                     keepInScreen()
+                    finishWindowTransition()
                 }
             }
 
@@ -2098,6 +2305,9 @@ class AppWindow(
             binding.ibLeftResize.visibility = View.VISIBLE
             updateBarControllerVisibility()
             restoreSurfaceInteraction()
+            if (surfaceView is SurfaceView) {
+                binding.root.post { finishWindowTransition() }
+            }
 
             return
         }
@@ -2107,22 +2317,23 @@ class AppWindow(
             binding.rlBarControllerSide.visibility = View.GONE
             isMini = true
 
-            if (config.surfaceView == 1) {
+            if (windowConfig.surfaceView == 1) {
                 binding.cvBackground.updateLayoutParams {
                     width = originalWidth/2
                     height = originalHeight/2
                 }
                 if (targetCorner != null) snapMiniToCorner(targetCorner) else keepInScreen()
+                binding.root.post { if (!isDestroyed) finishWindowTransition() }
             } else {
                 animateResizeCentered(
                     binding.cvBackground,
                     originalWidth, originalWidth/2,
                     originalHeight, originalHeight/2
                 ){
-                    isResize = true
                     bindingLeftBackGesture.root.visibility = View.GONE
                     bindingRightBackGesture.root.visibility = View.GONE
                     if (targetCorner != null) snapMiniToCorner(targetCorner) else keepInScreen()
+                    finishWindowTransition()
                 }
             }
 
@@ -2153,6 +2364,8 @@ class AppWindow(
 
     private fun changeCollapsed() {
         cancelVirtualDisplayTouch()
+        cancelResizeCommit()
+        isWindowTransitioning = true
         isResize = false
         if (isCollapsed) {
             expandWindow()
@@ -2192,9 +2405,9 @@ class AppWindow(
                 updateBarControllerVisibility()
 
                 binding.cvappIcon.visibility = View.GONE
-                isResize = true
                 keepInScreen()
                 restoreSurfaceInteraction()
+                finishWindowTransition()
             }
         }
     }
@@ -2231,9 +2444,8 @@ class AppWindow(
             binding.background.visibility = View.GONE
             animateResizeCentered(binding.appIcon, 0, 40.dpToPx().toInt(), 0, 40.dpToPx().toInt()) {
                 keepInScreen()
+                finishWindowTransition(commitVd = false)
             }
-
-            isResize = true
         }
     }
 
@@ -2241,20 +2453,23 @@ class AppWindow(
         binding.root.post {
             if (isDestroyed || !isMini) return@post
             val metrics = getRealScreenMetrics()
-            val maxX = (metrics.widthPixels - binding.root.width).coerceAtLeast(0)
-            val maxY = (metrics.heightPixels - binding.root.height).coerceAtLeast(0)
+            val (insetX, insetY) = frameInset()
+            val maxVisibleX = (metrics.widthPixels - binding.root.width).coerceAtLeast(0)
+            val maxVisibleY = (metrics.heightPixels - binding.root.height).coerceAtLeast(0)
             val margin = 12.dpToPx().toInt()
             val params = binding.root.layoutParams as? WindowManager.LayoutParams ?: return@post
-            params.x = if (corner == 1 || corner == 3) {
-                (maxX - margin).coerceAtLeast(0)
+            val visibleX = if (corner == 1 || corner == 3) {
+                (maxVisibleX - margin).coerceAtLeast(0)
             } else {
-                margin.coerceAtMost(maxX)
+                margin.coerceAtMost(maxVisibleX)
             }
-            params.y = if (corner == 2 || corner == 3) {
-                (maxY - margin).coerceAtLeast(0)
+            val visibleY = if (corner == 2 || corner == 3) {
+                (maxVisibleY - margin).coerceAtLeast(0)
             } else {
-                margin.coerceAtMost(maxY)
+                margin.coerceAtMost(maxVisibleY)
             }
+            params.x = visibleX - insetX
+            params.y = visibleY - insetY
             runCatching { Instances.windowManager.updateViewLayout(binding.root, params) }
         }
     }
@@ -2273,11 +2488,12 @@ class AppWindow(
         val baseActivity = runCatching {
             taskInfo.getObject("baseActivity") as? android.content.ComponentName
         }.getOrNull()
-        val pkg = (topActivity ?: baseActivity)?.packageName ?: return false
-        return pkg == homePackage || pkg == "com.android.launcher3" ||
-            pkg == "com.google.android.apps.nexuslauncher" ||
-            (pkg.contains("launcher", ignoreCase = true) &&
-                !pkg.contains("service", ignoreCase = true))
+        val topPkg = topActivity?.packageName
+        val basePkg = baseActivity?.packageName
+        return YAMFManager.isLauncherPackage(topPkg) ||
+            YAMFManager.isLauncherPackage(basePkg) ||
+            (topPkg != null && topPkg == homePackage) ||
+            (basePkg != null && basePkg == homePackage)
     }
 
     private fun calculateScreenInches(width: Int, height: Int): Float {
@@ -2539,7 +2755,7 @@ class AppWindow(
     }
 
     private fun cancelVirtualDisplayTouch() {
-        if (config.windowMode != 0 || displayId < 0) return
+        if (windowConfig.windowMode != 0 || displayId < 0) return
         val now = SystemClock.uptimeMillis()
         val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0).apply {
             source = InputDevice.SOURCE_TOUCHSCREEN
@@ -2565,7 +2781,7 @@ class AppWindow(
         binding.clSuperLayout.animate().cancel()
         binding.clSuperLayout.visibility = View.GONE
         binding.rootClickMask.visibility = View.GONE
-        surfaceView.visibility = if (config.windowMode == 1) View.INVISIBLE else View.VISIBLE
+        surfaceView.visibility = if (windowConfig.windowMode == 1) View.INVISIBLE else View.VISIBLE
         surfaceView.isEnabled = true
         surfaceView.isClickable = true
         surfaceView.setOnTouchListener(surfaceOnTouchListener)
@@ -2610,6 +2826,42 @@ class AppWindow(
         }
     }
 
+    private fun shouldRelaunchAfterUnlock(hosted: ActivityTaskManager.RootTaskInfo): Boolean {
+        return runCatching {
+            val taskVisible = runCatching { hosted.visible }.getOrDefault(false) ||
+                runCatching { hosted.isVisible }.getOrDefault(false)
+            if (!taskVisible) return@runCatching true
+            val ams = YAMFManager.activityManagerService
+            val wms = XposedHelpers.getObjectField(ams, "mWindowManager")
+            val root = XposedHelpers.getObjectField(wms, "mRoot")
+            val rootTask = XposedHelpers.callMethod(root, "getRootTask", hosted.taskId)
+                ?: return@runCatching true
+            val activity = runCatching {
+                XposedHelpers.callMethod(rootTask, "getTopNonFinishingActivity")
+            }.getOrNull() ?: runCatching {
+                XposedHelpers.callMethod(rootTask, "topRunningActivity")
+            }.getOrNull() ?: return@runCatching true
+            val finishing = runCatching {
+                XposedHelpers.getBooleanField(activity, "finishing")
+            }.getOrDefault(false)
+            if (finishing) return@runCatching false
+            val stateName = runCatching {
+                XposedHelpers.getObjectField(activity, "mState")?.toString()?.uppercase()
+            }.getOrNull() ?: ""
+            val resumed = stateName.contains("RESUMED")
+            val visible = runCatching { XposedHelpers.getBooleanField(activity, "mVisible") }
+                .getOrDefault(false) ||
+                runCatching { XposedHelpers.getBooleanField(activity, "nowVisible") }
+                    .getOrDefault(false)
+            if (resumed && visible) {
+                false
+            } else {
+                // If state could not be read, prefer the recovery relaunch.
+                true
+            }
+        }.getOrDefault(true)
+    }
+
     /**
      * Called when the device comes back from the lock screen. The virtual display
      * keeps its surface but stops drawing, so the window showed a black card until
@@ -2632,25 +2884,27 @@ class AppWindow(
                     virtualDisplay.surface = textureSurface
                 }
             }
-            // While the phone is locked the hosted activity is stopped and its
-            // window ends up GONE, so the card stays black. Starting it again
-            // without flags is delivered to the stuck instance without redrawing
-            // it; CLEAR_TOP recreates the visible activity (or delivers the
-            // intent to a singleTask one) so it draws again. The current top
-            // activity is used so the user stays on the same screen.
+            // While the phone was locked the hosted activity may have been
+            // stopped and its window ended up GONE, leaving the card black.
+            // Relaunching with CLEAR_TOP on every unlock recreated healthy
+            // activities and lost their state, so only relaunch when the top
+            // hosted activity is not confirmed visible and resumed.
             val hosted = findHostedTask()
-            val component = hosted?.topActivity ?: hosted?.baseActivity ?: startCmd?.componentName
-            val userId = startCmd?.userId ?: 0
-            if (component != null) {
-                runCatching {
-                    startActivity(
-                        Instances.systemContext,
-                        component,
-                        userId,
-                        displayId,
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    )
-                }.onFailure { Log.w(TAG, "Unable to relaunch $component after unlocking", it) }
+            if (hosted != null && shouldRelaunchAfterUnlock(hosted)) {
+                val component = hosted.topActivity ?: hosted.baseActivity ?: startCmd?.componentName
+                val userId = runCatching { XposedHelpers.getIntField(hosted, "userId") }
+                    .getOrNull() ?: startCmd?.userId ?: 0
+                if (component != null) {
+                    runCatching {
+                        startActivity(
+                            Instances.systemContext,
+                            component,
+                            userId,
+                            displayId,
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        )
+                    }.onFailure { Log.w(TAG, "Unable to relaunch $component after unlocking", it) }
+                }
             }
             binding.root.requestLayout()
             binding.root.invalidate()
@@ -2702,6 +2956,11 @@ class AppWindow(
 
     private fun captureHostedWindow() {
         if (isDestroyed || isPinned || !::binding.isInitialized) return
+        val captureUserId = runCatching {
+            findHostedTask()?.let { task ->
+                XposedHelpers.getIntField(task, "userId")
+            }
+        }.getOrNull() ?: startCmd?.userId ?: 0
         when (val view = surfaceView) {
             is SurfaceView -> {
                 val width = view.width
@@ -2712,74 +2971,122 @@ class AppWindow(
                 runCatching {
                     PixelCopy.request(view, bitmap, { result ->
                         if (result == PixelCopy.SUCCESS) {
-                            saveCapturedBitmap(bitmap)
+                            offloadSaveCapturedBitmap(bitmap, captureUserId)
                         } else {
                             bitmap.recycle()
-                            TipUtil.showToast("No se pudo capturar la ventana")
+                            showCaptureToast("No se pudo capturar la ventana")
                         }
                     }, handler)
                 }.onFailure { error ->
                     bitmap.recycle()
                     Log.e(TAG, "PixelCopy request failed", error)
-                    TipUtil.showToast("No se pudo capturar la ventana")
+                    showCaptureToast("No se pudo capturar la ventana")
                 }
             }
             is TextureView -> {
                 val bitmap = runCatching { view.bitmap }.getOrNull()
                 if (bitmap != null) {
-                    saveCapturedBitmap(bitmap)
+                    offloadSaveCapturedBitmap(bitmap, captureUserId)
                 } else {
-                    TipUtil.showToast("No se pudo capturar la ventana")
+                    showCaptureToast("No se pudo capturar la ventana")
                 }
             }
         }
     }
 
-    private fun saveCapturedBitmap(bitmap: Bitmap) {
+    private fun showCaptureToast(message: String) {
+        Handler(Looper.getMainLooper()).post {
+            runCatching { TipUtil.showToast(message) }
+        }
+    }
+
+    private fun offloadSaveCapturedBitmap(bitmap: Bitmap, userId: Int) {
+        runCatching {
+            captureExecutor.execute {
+                saveCapturedBitmap(bitmap, userId)
+            }
+        }.onFailure { error ->
+            bitmap.recycle()
+            Log.w(TAG, "Unable to schedule screenshot save", error)
+            showCaptureToast("No se pudo guardar la captura")
+        }
+    }
+
+    private fun saveCapturedBitmap(bitmap: Bitmap, userId: Int) {
         val name = "YAMF_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
             .format(Date()) + ".png"
         var saved = false
-        runCatching {
-            // system_server cannot write the public Pictures directory directly
-            // (SELinux media_rw_data_file denial) and MediaStore insert from
-            // system_server also fails to open the pending file, so pass the
-            // PNG bytes through the app's exported ServiceProvider (app process
-            // inserts it into MediaStore with its own identity).
-            val out = java.io.ByteArrayOutputStream()
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                throw IllegalStateException("PNG compress failed")
-            }
-            val bytes = out.toByteArray()
-            val shared = SharedMemory.create("yamf_capture", bytes.size)
-            try {
-                shared.mapReadWrite().put(bytes)
-                val extras = Bundle().apply {
-                    putParcelable("shared", shared)
-                    putString("name", name)
+        try {
+            runCatching {
+                // system_server cannot write the public Pictures directory directly
+                // (SELinux media_rw_data_file denial) and MediaStore insert from
+                // system_server also fails to open the pending file, so pass the
+                // PNG bytes through the app's exported ServiceProvider (app process
+                // inserts it into MediaStore with its own identity).
+                val out = java.io.ByteArrayOutputStream()
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    throw IllegalStateException("PNG compress failed")
                 }
-                val provider = ActivityManagerApis.getContentProviderExternal(
-                    UserService.PROVIDER_AUTHORITY, 0, null, null
-                ) ?: throw IllegalStateException("Screenshot provider unavailable")
-                val attr = AttributionSource.Builder(1000)
-                    .setPackageName("android")
-                    .build()
-                val reply = provider.call(
-                    attr, UserService.PROVIDER_AUTHORITY, "save_screenshot", null, extras
-                )
-                saved = reply?.getBoolean("saved", false) == true
-            } finally {
-                runCatching { shared.close() }
-            }
-        }.onFailure { Log.w(TAG, "Screenshot save bridge failed", it) }
-        bitmap.recycle()
-        TipUtil.showToast(
+                val bytes = out.toByteArray()
+                val shared = SharedMemory.create("yamf_capture", bytes.size)
+                var providerToken: Binder? = null
+                try {
+                    shared.mapReadWrite().put(bytes)
+                    val extras = Bundle().apply {
+                        putParcelable("shared", shared)
+                        putString("name", name)
+                    }
+                    val token = Binder()
+                    providerToken = token
+                    var providerUserId = userId.coerceAtLeast(0)
+                    var provider = ActivityManagerApis.getContentProviderExternal(
+                        UserService.PROVIDER_AUTHORITY, providerUserId, token, null
+                    )
+                    if (provider == null && providerUserId != 0) {
+                        runCatching {
+                            ActivityManagerApis.removeContentProviderExternal(
+                                UserService.PROVIDER_AUTHORITY, token
+                            )
+                        }
+                        providerUserId = 0
+                        val retryToken = Binder()
+                        providerToken = retryToken
+                        provider = ActivityManagerApis.getContentProviderExternal(
+                            UserService.PROVIDER_AUTHORITY, providerUserId, retryToken, null
+                        )
+                    }
+                    if (provider == null) {
+                        throw IllegalStateException("Screenshot provider unavailable")
+                    }
+                    val attr = AttributionSource.Builder(1000)
+                        .setPackageName("android")
+                        .build()
+                    val reply = provider.call(
+                        attr, UserService.PROVIDER_AUTHORITY, "save_screenshot", null, extras
+                    )
+                    saved = reply?.getBoolean("saved", false) == true
+                } finally {
+                    runCatching { shared.close() }
+                    providerToken?.let { token ->
+                        runCatching {
+                            ActivityManagerApis.removeContentProviderExternal(
+                                UserService.PROVIDER_AUTHORITY, token
+                            )
+                        }.onFailure { Log.w(TAG, "Unable to release screenshot provider", it) }
+                    }
+                }
+            }.onFailure { Log.w(TAG, "Screenshot save bridge failed", it) }
+        } finally {
+            bitmap.recycle()
+        }
+        showCaptureToast(
             if (saved) "Captura guardada en Pictures/YAMF"
             else "No se pudo guardar la captura"
         )
     }
 
     private fun markSurfaceTrustedOverlay() {
-        if (isDestroyed || config.surfaceView != 0) return
+        if (isDestroyed || windowConfig.surfaceView != 0) return
         val view = surfaceView as? SurfaceView ?: return
         runCatching {
             val sc = XposedHelpers.callMethod(view, "getSurfaceControl") as? SurfaceControl
@@ -2829,32 +3136,38 @@ class AppWindow(
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        if (isDestroyed || width <= 0 || height <= 0) return
-        if (width == lastSurfaceWidth && height == lastSurfaceHeight && lastSurfaceDpi == newDpi) return
+        if (isDestroyed || isWindowTransitioning || isCollapsed || width <= 0 || height <= 0) return
+        val targetWidth = if (!isMini) width else width * 2 + halfWidth
+        val targetHeight = if (!isMini) height else height * 2 + halfHeight
+        if (!isMini) {
+            halfWidth = width % 2
+            halfHeight = height % 2
+        }
+        if (targetWidth == lastSurfaceWidth && targetHeight == lastSurfaceHeight && lastSurfaceDpi == newDpi) return
         if (isResize) {
             // While a resize gesture is active the SurfaceView reports a new
             // size every frame. Resizing the VirtualDisplay on each sample
             // forces a configuration change on the hosted app and restarts it;
             // coalesce them into the last size once the finger pauses.
-            scheduleResizeCommit(150L) { resizeVirtualDisplay(width, height) }
+            scheduleResizeCommit(150L) { resizeVirtualDisplay(targetWidth, targetHeight) }
             return
         }
         val now = SystemClock.uptimeMillis()
         if (now - lastSurfaceResizeTime < 100L) {
             scheduleResizeCommit((100L - (now - lastSurfaceResizeTime)).coerceAtLeast(1L)) {
-                resizeVirtualDisplay(width, height)
+                resizeVirtualDisplay(targetWidth, targetHeight)
             }
             return
         }
-        resizeVirtualDisplay(width, height)
+        resizeVirtualDisplay(targetWidth, targetHeight)
         // The window usually grows with the new surface; make sure it still fits.
         binding.root.postDelayed({ keepInScreen(animate = false) }, 120L)
         binding.root.postDelayed({ keepInScreen(animate = false) }, 400L)
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        if (!isDestroyed && ::virtualDisplay.isInitialized) {
-            virtualDisplay.surface = null
+        if (!virtualDisplayReleased && ::virtualDisplay.isInitialized) {
+            runCatching { virtualDisplay.surface = null }
         }
     }
 
@@ -2891,7 +3204,7 @@ class AppWindow(
             params.x = (startX + (e2.rawX - e1.rawX)).toInt()
             params.y = (startY + (e2.rawY - e1.rawY)).toInt()
             runCatching { Instances.windowManager.updateViewLayout(binding.root, params) }
-            if (config.windowMode == 1) updateSmoothBounds()
+            if (windowConfig.windowMode == 1) updateSmoothBounds()
             last2X = lastX
             last2Y = lastY
             lastX = e2.rawX
@@ -2927,7 +3240,7 @@ class AppWindow(
                     params.x = it.toInt()
                     runCatching { 
                         Instances.windowManager.updateViewLayout(binding.root, params)
-                        if (config.windowMode == 1) updateSmoothBounds()
+                        if (windowConfig.windowMode == 1) updateSmoothBounds()
                     }
                 }, {
                     params.x.toFloat()
@@ -2952,7 +3265,7 @@ class AppWindow(
                     params.y = it.toInt()
                     runCatching { 
                         Instances.windowManager.updateViewLayout(binding.root, params)
-                        if (config.windowMode == 1) updateSmoothBounds()
+                        if (windowConfig.windowMode == 1) updateSmoothBounds()
                     }
                 }, {
                     params.y.toFloat()

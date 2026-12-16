@@ -144,6 +144,24 @@ object YAMFManager : IYAMFManager.Stub() {
         "com.google.android.apps.nexuslauncher"
     )
 
+    private val defaultHomePackage: String? by lazy {
+        runCatching {
+            Instances.systemContext.packageManager.resolveActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
+            )?.activityInfo?.packageName
+        }.getOrNull()
+    }
+
+    /** True for the stock/Motorola/Pixel launcher and the resolved home app. */
+    fun isLauncherPackage(pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        if (pkg in LAUNCHER_PACKAGES) return true
+        if (pkg == defaultHomePackage) return true
+        return pkg.contains("launcher", ignoreCase = true) &&
+            !pkg.contains("service", ignoreCase = true)
+    }
+
     /**
      * Identity of a floating window, used as the key of [windowList] and
      * [activeWindows]. It is always negative, so it can never collide with a
@@ -160,7 +178,8 @@ object YAMFManager : IYAMFManager.Stub() {
     // Tasks whose moveTaskToFront() event (still reporting FULLSCREEN) can
     // arrive after switchToSmoothFreeform() started; ignore that stale event.
     private val smoothConvertingTasks = ConcurrentHashMap.newKeySet<Int>()
-    lateinit var config: Config
+    @Volatile
+    var config: Config = Config()
     val configFile = File("/data/system/BetterYAMF.json")
     @Volatile
     private var openWindowCount = 0
@@ -837,17 +856,20 @@ object YAMFManager : IYAMFManager.Stub() {
             // getTopRootTask(0) may return the launcher's Overview task when
             // the user is in recents, which must be skipped.
             val tasks = Instances.activityTaskManager.getAllRootTaskInfosOnDisplay(0)
+            fun isHomeOrLauncher(task: android.app.ActivityTaskManager.RootTaskInfo?): Boolean {
+                if (task == null) return true
+                val topPkg = task.topActivity?.packageName
+                val basePkg = task.baseActivity?.packageName
+                val topHome = topPkg != null && isLauncherPackage(topPkg)
+                val baseHome = basePkg != null && isLauncherPackage(basePkg)
+                return topHome || baseHome
+            }
             val task = tasks.firstOrNull { t ->
-                val topPkg = t.topActivity?.packageName ?: ""
-                val basePkg = t.baseActivity?.packageName ?: ""
-                val pkg = topPkg.ifEmpty { basePkg }
-                pkg.isNotEmpty() &&
-                    pkg != "com.android.launcher3" &&
-                    pkg != "com.google.android.apps.nexuslauncher" &&
-                    !pkg.contains("launcher", ignoreCase = true)
+                val pkg = t.topActivity?.packageName ?: t.baseActivity?.packageName
+                !pkg.isNullOrEmpty() && !isLauncherPackage(pkg)
             } ?: getTopRootTask(0)
 
-            if (task != null && task.baseActivity?.packageName != "com.android.launcher3") {
+            if (task != null && !isHomeOrLauncher(task) && task.taskId > 0) {
                 val userId = runCatching { XposedHelpers.getIntField(task, "userId") }.getOrDefault(0)
                 val componentName = task.topActivity ?: task.baseActivity ?: return@runMain
                 val tid = task.taskId

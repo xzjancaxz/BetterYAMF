@@ -88,6 +88,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
     private var isRegistered = false
     private var currentLauncherRef: java.lang.ref.WeakReference<Any>? = null
+    private var pendingForceNormal = false
     private var configReceiverReady = false
     private var forceNormalReceiverReady = false
     private var hookRecentsEnabled = false
@@ -193,12 +194,19 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
-        EzXHelperInit.initZygote(startupParam)
+        runCatching { EzXHelperInit.initZygote(startupParam) }
+            .onFailure { log(TAG, "EzXHelperInit.initZygote failed in launcher", it) }
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-        EzXHelperInit.initHandleLoadPackage(lpparam)
+        runCatching { handleLoadPackageInner(lpparam) }
+            .onFailure { log(TAG, "Unexpected failure installing launcher hooks", it) }
+    }
+
+    private fun handleLoadPackageInner(lpparam: XC_LoadPackage.LoadPackageParam) {
+        runCatching { EzXHelperInit.initHandleLoadPackage(lpparam) }
+            .onFailure { log(TAG, "EzXHelperInit.initHandleLoadPackage failed", it) }
         
         // Pixel Launcher: com.google.android.apps.nexuslauncher
         // Launcher3: com.android.launcher3
@@ -251,7 +259,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL &&
                         action != MotionEvent.ACTION_POINTER_DOWN) return
 
-                    val context = AndroidAppHelper.currentApplication()
+                    val context = AndroidAppHelper.currentApplication() ?: return
                     if (action == MotionEvent.ACTION_DOWN) {
                         updateDimensions(context)
                         val wm = context.getSystemService(android.content.Context.WINDOW_SERVICE) as WindowManager
@@ -458,6 +466,11 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 if (!isRegistered) {
                     val activity = it.thisObject as Activity
                     currentLauncherRef = java.lang.ref.WeakReference(activity)
+                    if (pendingForceNormal) {
+                        pendingForceNormal = false
+                        runCatching { forceLauncherNormal(activity) }
+                            .onFailure { error -> log(TAG, "pending forceLauncherNormal failed", error) }
+                    }
                     val app = activity.application
                     runCatching {
                         ensureConfigReceiver(app)
@@ -540,7 +553,11 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     if (intent == null || !isTrustedSender(this, allowed)) return
-                    val launcher = currentLauncherRef?.get() ?: return
+                    val launcher = currentLauncherRef?.get()
+                    if (launcher == null) {
+                        pendingForceNormal = true
+                        return
+                    }
                     runCatching { forceLauncherNormal(launcher) }
                         .onFailure { log(TAG, "forceLauncherNormal failed", it) }
                 }
@@ -569,8 +586,8 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val lpparam = currentLpparam
         if (lpparam != null) {
             if (hookTaskbarEnabled && !taskbarHookInstalled) {
-                taskbarHookInstalled = true
                 runCatching { hookTaskbar(lpparam) }
+                    .onSuccess { taskbarHookInstalled = true }
                     .onFailure { error -> log(TAG, "hook taskbar failed", error) }
             }
         }

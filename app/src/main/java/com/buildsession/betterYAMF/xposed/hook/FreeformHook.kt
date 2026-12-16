@@ -34,14 +34,11 @@ object FreeformHook {
             val isForcePrevent = runCatching { YAMFManager.config.forcePreventRelaunch }.getOrDefault(false)
 
             if (isForcePrevent) {
-                val windowingMode = XposedHelpers.callMethod(task, "getWindowingMode") as Int
                 val displayId = XposedHelpers.callMethod(task, "getDisplayId") as Int
-
-                // 1. Smooth Native Freeform
-                // 2. Legacy Virtual Display
-                if (isSmoothTask || windowingMode == WINDOWING_MODE_FREEFORM ||
-                    YAMFManager.isManagedDisplay(displayId)
-                ) {
+                // Only tasks owned by YAMF: tracked Smooth Freeform tasks or
+                // tasks hosted on a YAMF-managed virtual display. Other apps'
+                // native freeform tasks keep the stock relaunch behaviour.
+                if (isSmoothTask || (displayId > 0 && YAMFManager.isManagedDisplay(displayId))) {
                     return true
                 }
             }

@@ -96,14 +96,28 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
                     activeSession.handler = param.thisObject
                 }
                 val s = owned(param) ?: return
-                s.controller = param.args[0]
-                val targets = XposedHelpers.getObjectField(param.args[1], "apps") as Array<*>
-                s.target = targets.filterNotNull().firstOrNull {
-                    XposedHelpers.getIntField(it, "taskId") == s.taskId
+                runCatching {
+                    s.controller = param.args.getOrNull(0)
+                    val appsArg = param.args.getOrNull(1)
+                        ?: error("onRecentsAnimationStart without apps")
+                    val targets = XposedHelpers.getObjectField(appsArg, "apps") as Array<*>
+                    s.target = targets.filterNotNull().firstOrNull {
+                        runCatching {
+                            XposedHelpers.getIntField(it, "taskId") == s.taskId
+                        }.getOrDefault(false)
+                    }
+                }.onFailure { error ->
+                    log(HookLauncher.TAG, "Unable to read Recents animation start", error)
+                    release(s)
+                    return
                 }
-                if (s.target == null) { release(s); return }
+                if (s.target == null || s.controller == null) { release(s); return }
                 log(HookLauncher.TAG, "Native transition attached task=${s.taskId}")
-                if (s.claimed) apply(s)
+                if (s.ending) {
+                    settle(s)
+                } else if (s.claimed) {
+                    apply(s)
+                }
             }
         })
         for (method in arrayOf("onCurrentShiftUpdated", "applyScrollAndTransform", "updateLauncherTransitionProgress")) {
@@ -125,8 +139,18 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
                         return
                     }
                     s.ending = true
-                    settle(s)
                     param.result = null
+                    if (s.controller != null) {
+                        settle(s)
+                    } else {
+                        // The finger can commit before RecentsAnimationStart
+                        // delivers the controller. Sucking up onGestureEnded
+                        // without a fallback left Quickstep/input stuck.
+                        main.postDelayed({
+                            if (session !== s || !s.ending || s.animator != null) return@postDelayed
+                            if (s.controller != null) settle(s) else recoverWithoutController(s)
+                        }, 450L)
+                    }
                 }
             })
         }
@@ -147,6 +171,12 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
     fun begin(taskId: Int, width: Int, height: Int, density: Float,
         contentWidthDp: Int, contentHeightDp: Int, topInset: Int, corner: Int = 0,
         upPercent: Int = 20, sidePercent: Int = 35) {
+        if (taskId <= 0 || width <= 0 || height <= 0 || density <= 0f ||
+            contentWidthDp <= 0 || contentHeightDp <= 0 || topInset < 0 ||
+            corner !in 0..3 || upPercent !in 1..100 || sidePercent !in 1..100) {
+            log(HookLauncher.TAG, "Ignoring native transition with invalid parameters")
+            return
+        }
         abort()
         val s = Session(taskId, width, height, density, contentWidthDp, contentHeightDp, topInset,
             corner, upPercent, sidePercent)
@@ -282,7 +312,10 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         scheduleApply(s)
     }
 
-    fun setCommit(commit: Boolean) { session?.commit = commit }
+    fun setCommit(commit: Boolean) {
+        val s = session ?: return
+        if (!s.ending) s.commit = commit
+    }
 
     fun canCommit(rightTravel: Float, upwardTravel: Float, durationMs: Long): Boolean {
         val s = session ?: return false
@@ -388,6 +421,18 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         val simulator = XposedHelpers.callMethod(handles.first(), "getTaskViewSimulator")
         RectF(XposedHelpers.callMethod(simulator, "getCurrentRect") as RectF)
     }.getOrNull()
+
+    private fun recoverWithoutController(s: Session) {
+        if (session !== s) return
+        val handler = s.handler
+        release(s, restoreRecents = !s.commit)
+        runCatching { handler?.let { XposedHelpers.callMethod(it, "applyScrollAndTransform") } }
+        runCatching { handler?.let { XposedHelpers.callMethod(it, "reset") } }
+        if (s.commit) {
+            runCatching { clearLauncherUi(s) }
+            runCatching { onCommit(s.taskId) }
+        }
+    }
 
     private fun restoreSystemGesture(s: Session) {
         val handler = s.handler

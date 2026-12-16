@@ -3,8 +3,10 @@ package com.buildsession.betterYAMF.manager.providers
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.net.Uri
+import android.os.Binder
 import android.os.Bundle
 import android.os.Environment
+import android.os.Process
 import android.os.SharedMemory
 import android.provider.MediaStore
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
@@ -34,18 +36,28 @@ class ServiceProvider: ContentProvider() {
     ) = 0
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (Binder.getCallingUid() != Process.SYSTEM_UID) return null
         if (callingPackage != "android" || extras == null) return null
         if (method == "save_screenshot") {
             val shared = extras.getParcelable<SharedMemory>("shared")
-            val name = extras.getString("name") ?: "YAMF.png"
             if (shared == null) {
                 return Bundle().apply { putBoolean("saved", false) }
             }
+            val rawName = extras.getString("name") ?: "YAMF.png"
+            val name = if (rawName.matches(Regex("^YAMF_[0-9_]{8,40}\\.png$"))) {
+                rawName
+            } else {
+                "YAMF.png"
+            }
             val saved = runCatching {
                 val size = shared.size
-                val bytes = ByteArray(size)
-                shared.mapReadOnly().get(bytes)
-                saveScreenshotBytes(name, bytes)
+                if (size <= 0 || size > 64 * 1024 * 1024) {
+                    false
+                } else {
+                    val bytes = ByteArray(size)
+                    shared.mapReadOnly().get(bytes)
+                    saveScreenshotBytes(name, bytes)
+                }
             }.getOrElse { false }
             runCatching { shared.close() }
             return Bundle().apply { putBoolean("saved", saved) }

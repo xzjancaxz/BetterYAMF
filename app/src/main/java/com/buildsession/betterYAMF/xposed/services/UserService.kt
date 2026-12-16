@@ -3,6 +3,7 @@ package com.buildsession.betterYAMF.xposed.services
 import android.app.ActivityManagerHidden
 import android.content.AttributionSource
 import android.content.pm.IPackageManager
+import android.os.Binder
 import android.os.Bundle
 import android.os.ServiceManager
 import com.buildsession.betterYAMF.BuildConfig
@@ -19,11 +20,12 @@ object UserService {
     private val uidObserver = object : UidObserverAdapter() {
         override fun onUidActive(uid: Int) {
             if (uid != appUid) return
+            val token = Binder()
             try {
                 val provider = ActivityManagerApis.getContentProviderExternal(
                     PROVIDER_AUTHORITY,
                     0,
-                    null,
+                    token,
                     null
                 )
                 if (provider == null) {
@@ -41,6 +43,10 @@ object UserService {
                 // log(TAG, "Send binder to app")
             } catch (e: Throwable) {
                 log(TAG, "Failed to send binder to app", e)
+            } finally {
+                runCatching {
+                    ActivityManagerApis.removeContentProviderExternal(PROVIDER_AUTHORITY, token)
+                }
             }
         }
     }
