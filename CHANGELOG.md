@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.5.3
+
+Sidebar and multi-window polish release.
+
+### Sidebar
+- The drag handle background now matches the sidebar card instead of showing a
+  black square.
+- Adding a favorite from the app picker updates the favorites column in real
+  time; removing one keeps working in real time too.
+- The search field in the sidebar now stays LTR when the sidebar is on the right
+  side, so the cursor/text is no longer on the opposite side.
+- The app picker is sorted alphabetically by app label.
+- Added a **Sidebar Bar Height** slider below Sidebar Width (40-200 dp, default
+  50 dp). It controls only the collapsed edge handle height.
+- Added **Open Sidebar With** in Settings: **Tap** or **Swipe inward**. The
+  swipe gesture works against the current screen edge and is excluded from the
+  system back gesture.
+- `SidebarService` now stays alive while the menu is open instead of being
+  destroyed and restarted; the menu asks the running service to show the bar
+  again. This fixes the sidebar disappearing after opening a window and the
+  need for repeated taps to open it.
+- The sidebar stays visible while a hosted app on a YAMF virtual display sets
+  `HIDE_NON_SYSTEM_OVERLAY_WINDOWS` (for example Settings); normal windows on
+  the main display keep the security behaviour.
+- The floating-window back-gesture overlay strips are non-touchable, so they no
+  longer block the sidebar at the screen edges.
+
+### App and window controls
+- Fixed Open Count: the callback is now oneway, added an explicit current-count
+  getter, and the main screen refreshes it on resume and live on changes.
+- Overflow menu: removed **Current to window** and **Telegram channel**; the
+  **GitHub** entry now opens `https://github.com/xzjancaxz/BetterYAMF`.
+- With several floating windows open, touching a lower window raises it above
+  the others after the touch finishes (window re-added on top, touchable region
+  reinstalled); the hosted app keeps rendering.
+
+### Defaults
+- Shipped defaults now match the current daily configuration: 300x400 window,
+  100 DPI reduction, 10dp rounded corners, Colored Controller on, Hybrid launch
+  method, SurfaceView, Legacy virtual display, Force Prevent Window Relaunch
+  on, gesture thresholds 15%/30%, bottom-right drop corner, portrait Y 842,
+  landscape Y 81, right sidebar with width 5, transparency 40, collapsed bar
+  height 50, Swipe inward open mode, launch at boot on, Recents hook on.
+
+
 ## 1.5.2
 
 Floating-window polish release: new bottom controls, navigation fixes, native

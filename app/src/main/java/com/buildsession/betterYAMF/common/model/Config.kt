@@ -2,7 +2,7 @@ package com.buildsession.betterYAMF.common.model
 
 data class Config(
     var schemaVersion: Int = 2,
-    var reduceDPI: Int = 120,
+    var reduceDPI: Int = 100,
     /*
      * VIRTUAL_DISPLAY_FLAG_PUBLIC                          1 << 0
      * VIRTUAL_DISPLAY_FLAG_SECURE                          1 << 2
@@ -29,23 +29,23 @@ data class Config(
     */
     var windowMode: Int = 0,
     var showImeInWindow: Boolean = false,
-    var defaultWindowWidth: Int = 320,
-    var defaultWindowHeight: Int = 420,
+    var defaultWindowWidth: Int = 300,
+    var defaultWindowHeight: Int = 400,
     var hookLauncher: HookLauncher = HookLauncher(),
     /* Sidebar side: the bar only lives against an edge, never mid screen. */
     var sidebarOnRight: Boolean = true,
-    var portraitY: Int = 462,
+    var portraitY: Int = 842,
     var landscapeY: Int = 81,
     var favApps: MutableList<FavApps> = mutableListOf(),
     var launchSideBarAtBoot: Boolean = true,
     var enableSidebar: Boolean = true,
     var sidebarTransparency: Int = 40,
     /* Width of the sidebar bar, in dp. */
-    var sidebarWidth: Int = 6,
+    var sidebarWidth: Int = 5,
     /* Height of the collapsed sidebar handle bar, in dp. */
-    var sidebarBarHeight: Int = 75,
+    var sidebarBarHeight: Int = 50,
     /* 0: tap the collapsed bar, 1: swipe inward from the edge. */
-    var sidebarOpenMode: Int = 0,
+    var sidebarOpenMode: Int = 1,
     var windowRoundedCorner: Int = 10,
     /* Target corner for the freeform gesture: 0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left. */
     var dropCorner: Int = 2,

@@ -1,6 +1,6 @@
 [![Build](https://github.com/xzjancaxz/BetterYAMF/actions/workflows/release.yml/badge.svg)](https://github.com/xzjancaxz/BetterYAMF/actions/workflows/release.yml)
 [![Latest release](https://img.shields.io/github/v/release/xzjancaxz/BetterYAMF?display_name=tag)](https://github.com/xzjancaxz/BetterYAMF/releases)
-[![Changelog](https://img.shields.io/badge/changelog-v1.5.2-blue)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/changelog-v1.5.3-blue)](CHANGELOG.md)
 
 # BetterYAMF
 
@@ -23,6 +23,7 @@ A performance-focused fork of [reYAMF](https://github.com/JuanArton/reYAMF), wit
 - All reYAMF features are supported.
 
 ## My Changes
+- **1.5.3**: sidebar polish (matching handle background, real-time favorites, LTR search, alphabetical picker, Sidebar Bar Height slider, Tap/Swipe open setting, persistent sidebar that stays visible over hosted windows), fixed Open Count, cleaned overflow menu/GitHub link, touch-to-raise multi-window z-order, and updated default configuration.
 - **1.5.2**: floating-window polish: dark bottom bar with Back and Capture window buttons, pinned opacity slider (5%–100% in 5% steps) with touch-through content, native Smooth Freeform, back no longer closing apps at the root, aligned default configuration, and fixes for white corners, Flags/PUBLIC flag and the black screen after returning from a sub-activity.
 - **1.5.1**: floating windows no longer show the side drop bars or the four corner drop zones while moving; the launcher freeform gesture corners are untouched.
 - **1.5.0**: floating windows get automatic/manual rotation, a pin button with an opacity slider, reliable close/unlock behaviour and a resize gesture that no longer loops between orientations.
@@ -60,8 +61,8 @@ The tagged GitHub release uses the signed `release` variant.
 ## GitHub Actions release
 Push a version tag to build, test, sign, and publish an APK automatically:
 ```bash
-git tag v1.5.2
-git push origin v1.5.2
+git tag v1.5.3
+git push origin v1.5.3
 ```
 
 The workflow also uploads the APK as a workflow artifact. Running it manually from
