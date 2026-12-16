@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.5.5
+
+Sidebar recovery, favorites capacity and chrome-only rounded corners.
+
+### Sidebar reliability
+- Fixed the sidebar bar/window disappearing after a reboot or after swiping
+  the BetterYAMF task away from recents: the bar window now stays attached
+  until the menu window is actually added, and the bar is restored before the
+  menu window is removed, so the process never has zero overlay windows (the
+  system killed a task-removed process at that gap with `remove task`).
+- The menu-open watchdog keeps the bar attached if the menu service fails to
+  appear; `SidebarMenuService` handles reused stopping instances by reattaching
+  the menu window.
+- Added automatic sidebar restore: if the service is stopped while the sidebar
+  is enabled, an alarm wakes `BootReceiver` after a short delay and restarts the
+  bar. Disabling the sidebar persists `enableSidebar=false` first, so it does
+  not restore intentionally.
+- Cached the last valid config locally so a cold-started service before the
+  module binder is linked does not jump to default position/settings.
+
+### Favorites
+- Raised the favorite limit from 10 to **20** across the transactional Room
+  limit, picker checks, English/Spanish full-favorites strings and the sidebar
+  grid (now scrollable inside the menu card).
+
+### Window corners
+- `windowRoundedCorner` now applies only to the **top header corners** (where
+  the buttons are) and the **bottom footer corners** (handle/controls).
+- The content surface between them is square and full width: removed content
+  clipping, native `SurfaceView` corner radius, corner wedge views and
+  `bottomCornerFill`, eliminating black corner squares and wallpaper leaks at
+  the header/content and content/footer seams.
+
+
 ## 1.5.4
 
 Security, reliability and maintainability audit follow-up.
