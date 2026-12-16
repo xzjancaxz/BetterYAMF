@@ -26,7 +26,7 @@ import androidx.core.graphics.toColorInt
 import com.juanarton.batterysense.batterymonitorservice.ServiceState
 import com.juanarton.batterysense.batterymonitorservice.setServiceState
 import com.buildsession.betterYAMF.R
-import com.buildsession.betterYAMF.common.gson
+import com.buildsession.betterYAMF.common.ConfigStore
 import com.buildsession.betterYAMF.databinding.SidebarLayoutBinding
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
 import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService.Companion.SERVICE_NOTIFICATION_ID
@@ -148,7 +148,7 @@ class SidebarService : Service() {
         val inflater = LayoutInflater.from(themedContext)
         binding = SidebarLayoutBinding.inflate(inflater)
 
-        config = gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java)
+        config = ConfigStore.read()
         sanitizeConfig()
 
         if (!Settings.canDrawOverlays(this)) {
@@ -363,12 +363,7 @@ class SidebarService : Service() {
             cancelMenuWatchdog()
             if (isDestroyedService || !this::binding.isInitialized) return@post
             menuOpenRequested = false
-            val json = runCatching { YAMFManagerProxy.configJson }.getOrNull()
-            if (!json.isNullOrBlank() && json != "{}") {
-                runCatching { gson.fromJson(json, YAMFConfig::class.java) }.getOrNull()?.let {
-                    config = it
-                }
-            }
+            runCatching { ConfigStore.read() }.getOrNull()?.let { config = it }
             sanitizeConfig()
             if (!Settings.canDrawOverlays(this)) {
                 stopSelf()

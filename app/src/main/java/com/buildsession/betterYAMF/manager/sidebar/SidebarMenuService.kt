@@ -158,8 +158,7 @@ class SidebarMenuService() : LifecycleService() {
         }.onSuccess {
             openedAt = SystemClock.uptimeMillis()
             sideOnRight = config.sidebarOnRight
-            config = runCatching { gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java) }
-                .getOrNull() ?: config
+            config = runCatching { ConfigStore.read() }.getOrNull() ?: config
             showMenu()
         }.onFailure { error ->
             Log.w(TAG, "SidebarMenuService: unable to reopen menu window", error)
@@ -189,7 +188,7 @@ class SidebarMenuService() : LifecycleService() {
         val inflater = LayoutInflater.from(themedContext)
         binding = SidebarMenuLayoutBinding.inflate(inflater)
 
-        config = gson.fromJson(YAMFManagerProxy.configJson, YAMFConfig::class.java)
+        config = ConfigStore.read()
         binding.cvSideBarMenu.layoutParams = binding.cvSideBarMenu.layoutParams.apply {
             width = 3.dpToPx().toInt()
             height = config.sidebarBarHeight.coerceIn(40, 200).dpToPx().toInt().coerceAtLeast(1)
