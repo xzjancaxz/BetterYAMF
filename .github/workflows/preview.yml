@@ -44,7 +44,17 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          set +e
           ./gradlew --no-daemon assembleDebug assembleRelease testDebugUnitTest lintDebug 2>&1 | tee build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            REPORT="app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt"
+            if [ -f "$REPORT" ]; then
+              echo "=== FULL LINT REPORT ===" >> build.log
+              cat "$REPORT" >> build.log || true
+            fi
+          fi
+          exit "$rc"
 
       - name: Upload build log when it fails
         if: steps.build.outcome == 'failure'

@@ -66,6 +66,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 
+@SuppressLint("MissingPermission")
 object YAMFManager : IYAMFManager.Stub() {
     private data class SyntheticBackMark(
         val displayId: Int,
