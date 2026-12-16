@@ -212,6 +212,23 @@
                     app:layout_constraintStart_toStartOf="parent"
                     app:layout_constraintTop_toBottomOf="@+id/ibSuper" />
 
+                <!-- Cover the rounded top corners of the native SurfaceView at
+                     the header seam with the header colour (mirrors the bottom
+                     corner fill) so the wallpaper never leaks through. -->
+                <com.buildsession.betterYAMF.xposed.ui.window.CornerWedgeView
+                    android:id="@+id/topLeftCornerFill"
+                    android:layout_width="10dp"
+                    android:layout_height="10dp"
+                    app:layout_constraintStart_toStartOf="parent"
+                    app:layout_constraintTop_toBottomOf="@+id/ibSuper" />
+
+                <com.buildsession.betterYAMF.xposed.ui.window.CornerWedgeView
+                    android:id="@+id/topRightCornerFill"
+                    android:layout_width="10dp"
+                    android:layout_height="10dp"
+                    app:layout_constraintEnd_toEndOf="parent"
+                    app:layout_constraintTop_toBottomOf="@+id/ibSuper" />
+
                 <RelativeLayout
                     android:id="@+id/v_sizePreviewer"
                     android:layout_width="200dp"

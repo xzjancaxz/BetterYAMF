@@ -369,6 +369,7 @@ class AppWindow(
         }
         setupTouchableRegionListener()
         applyBottomBarBackground()
+        binding.topRightCornerFill.mirrored = true
         binding.root.onTouchEventListener = { event ->
             val action = event.actionMasked
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -988,6 +989,17 @@ class AppWindow(
             setColor(0xFF17181C.toInt())
         }
         binding.bottomCornerFill.updateLayoutParams { height = radius.toInt().coerceAtLeast(1) }
+        val corner = radius.toInt().coerceAtLeast(1)
+        binding.topLeftCornerFill.updateLayoutParams {
+            width = corner
+            height = corner
+        }
+        binding.topRightCornerFill.updateLayoutParams {
+            width = corner
+            height = corner
+        }
+        binding.topLeftCornerFill.setFillColor(CornerWedgeView.DEFAULT_COLOR)
+        binding.topRightCornerFill.setFillColor(CornerWedgeView.DEFAULT_COLOR)
     }
 
     private fun setBottomBarVisible(show: Boolean) {
@@ -1525,6 +1537,8 @@ class AppWindow(
             binding.ibSuper.backgroundTintList = ColorStateList.valueOf(headerColor)
             binding.rlBarControllerBottom.backgroundTintList = ColorStateList.valueOf(headerColor)
             binding.bottomCornerFill.backgroundTintList = ColorStateList.valueOf(headerColor)
+            binding.topLeftCornerFill.setFillColor(headerColor)
+            binding.topRightCornerFill.setFillColor(headerColor)
             val darkTheme = (context.resources.configuration.uiMode and
                 Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             controllerContrastColor = if (MaterialColors.isColorLight(headerColor) xor darkTheme) {
@@ -1540,6 +1554,8 @@ class AppWindow(
             binding.ibSuper.backgroundTintList = null
             binding.rlBarControllerBottom.backgroundTintList = null
             binding.bottomCornerFill.backgroundTintList = null
+            binding.topLeftCornerFill.setFillColor(CornerWedgeView.DEFAULT_COLOR)
+            binding.topRightCornerFill.setFillColor(CornerWedgeView.DEFAULT_COLOR)
             controllerContrastColor = null
         }
         updatePinState()
