@@ -21,19 +21,6 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- Fills the rounded bottom corners of the content card with the same
-         dark colour as the bottom bar so the bar joins the window seamlessly. -->
-    <View
-        android:id="@+id/bottomCornerFill"
-        android:layout_width="0dp"
-        android:layout_height="12dp"
-        android:background="#FF17181C"
-        android:importantForAccessibility="no"
-        app:layout_constraintBottom_toBottomOf="@+id/cvParent"
-        app:layout_constraintEnd_toEndOf="@+id/cvParent"
-        app:layout_constraintStart_toStartOf="@+id/cvParent" />
-
-
     <RelativeLayout
         android:id="@+id/rlBarControllerSide"
         android:layout_width="wrap_content"
@@ -210,23 +197,6 @@
                     app:layout_constraintBottom_toBottomOf="parent"
                     app:layout_constraintEnd_toEndOf="parent"
                     app:layout_constraintStart_toStartOf="parent"
-                    app:layout_constraintTop_toBottomOf="@+id/ibSuper" />
-
-                <!-- Cover the rounded top corners of the native SurfaceView at
-                     the header seam with the header colour (mirrors the bottom
-                     corner fill) so the wallpaper never leaks through. -->
-                <com.buildsession.betterYAMF.xposed.ui.window.CornerWedgeView
-                    android:id="@+id/topLeftCornerFill"
-                    android:layout_width="10dp"
-                    android:layout_height="10dp"
-                    app:layout_constraintStart_toStartOf="parent"
-                    app:layout_constraintTop_toBottomOf="@+id/ibSuper" />
-
-                <com.buildsession.betterYAMF.xposed.ui.window.CornerWedgeView
-                    android:id="@+id/topRightCornerFill"
-                    android:layout_width="10dp"
-                    android:layout_height="10dp"
-                    app:layout_constraintEnd_toEndOf="parent"
                     app:layout_constraintTop_toBottomOf="@+id/ibSuper" />
 
                 <RelativeLayout

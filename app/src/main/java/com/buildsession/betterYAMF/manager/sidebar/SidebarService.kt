@@ -1,8 +1,10 @@
 package com.buildsession.betterYAMF.manager.sidebar
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.res.Configuration
@@ -13,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -28,6 +31,7 @@ import com.juanarton.batterysense.batterymonitorservice.setServiceState
 import com.buildsession.betterYAMF.R
 import com.buildsession.betterYAMF.common.ConfigStore
 import com.buildsession.betterYAMF.databinding.SidebarLayoutBinding
+import com.buildsession.betterYAMF.manager.broadcastreceiver.BootReceiver
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
 import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService.Companion.SERVICE_NOTIFICATION_ID
 import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService.Companion.SERVICE_NOTIF_CHANNEL_ID
@@ -56,6 +60,8 @@ class SidebarService : Service() {
         const val EXTRA_BAR_HEIGHT = "sidebarBarHeight"
         const val EXTRA_OPEN_MODE = "sidebarOpenMode"
         private const val MENU_OPEN_TIMEOUT_MS = 1500L
+        private const val RESTORE_ALARM_REQUEST_CODE = 4127
+        private const val RESTORE_DELAY_MS = 2500L
     }
 
     lateinit var config: YAMFConfig
@@ -117,7 +123,41 @@ class SidebarService : Service() {
         }
         setServiceState(this, ServiceState.STOPPED)
         isServiceRunning = false
+        // Some OEMs kill the app process when its task is swiped from recents
+        // and do not restart sticky services. If the sidebar is still enabled,
+        // schedule a wake-up broadcast that starts it again after the process
+        // is recreated. Disabling the sidebar persists enableSidebar=false
+        // first, so intentionally stopping it does not schedule a restore.
+        scheduleRestoreIfEnabled()
         super.onDestroy()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (!isDestroyedService) scheduleRestoreIfEnabled()
+    }
+
+    private fun scheduleRestoreIfEnabled() {
+        val live = runCatching { ConfigStore.read() }.getOrNull() ?: return
+        if (!live.enableSidebar) return
+        if (!Settings.canDrawOverlays(this)) return
+        runCatching {
+            val intent = Intent(this, BootReceiver::class.java).setAction(
+                BootReceiver.ACTION_RESTORE_SIDEBAR
+            )
+            val pending = PendingIntent.getBroadcast(
+                this,
+                RESTORE_ALARM_REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val alarm = getSystemService(AlarmManager::class.java) ?: return
+            alarm.set(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + RESTORE_DELAY_MS,
+                pending
+            )
+        }.onFailure { Log.w("reYAMF", "Unable to schedule sidebar restore", it) }
     }
 
     private fun sidebarColor(transparency: Int): String {

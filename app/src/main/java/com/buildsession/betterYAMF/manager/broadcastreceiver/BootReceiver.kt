@@ -13,8 +13,14 @@ import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
 import com.buildsession.betterYAMF.manager.sidebar.SidebarService
 
 class BootReceiver : BroadcastReceiver() {
+    companion object {
+        const val ACTION_RESTORE_SIDEBAR = "com.buildsession.betterYAMF.action.RESTORE_SIDEBAR"
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        val isBoot = intent.action == Intent.ACTION_BOOT_COMPLETED
+        val isRestore = intent.action == ACTION_RESTORE_SIDEBAR
+        if (!isBoot && !isRestore) return
         val app = context.applicationContext
         if (!Settings.canDrawOverlays(app)) return
 
@@ -37,7 +43,9 @@ class BootReceiver : BroadcastReceiver() {
                     return
                 }
                 val config = runCatching { gson.fromJson(json, Config::class.java) }.getOrNull()
-                if (config != null && config.enableSidebar && config.launchSideBarAtBoot) {
+                if (config != null && config.enableSidebar &&
+                    (isRestore || config.launchSideBarAtBoot)
+                ) {
                     runCatching {
                         app.startService(Intent(app, SidebarService::class.java))
                     }.onFailure { Log.w("BetterYAMFBoot", "Unable to start sidebar", it) }

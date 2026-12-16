@@ -369,7 +369,6 @@ class AppWindow(
         }
         setupTouchableRegionListener()
         applyBottomBarBackground()
-        binding.topRightCornerFill.mirrored = true
         binding.root.onTouchEventListener = { event ->
             val action = event.actionMasked
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -380,16 +379,6 @@ class AppWindow(
                 }
             }
         }
-
-        // SurfaceView owns a separate compositor layer; the CardView's radius alone
-        // cannot clip it. Extend the outline above the content to round only the bottom.
-        surfaceView.outlineProvider = object : android.view.ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: android.graphics.Outline) {
-                val radius = windowConfig.windowRoundedCorner.dpToPx()
-                outline.setRoundRect(0, -radius.toInt(), view.width, view.height, radius)
-            }
-        }
-        surfaceView.clipToOutline = true
 
         // The size preview can stick out to the left of its original bounds
         // while the left handle is dragged. The surrounding cards clip to their
@@ -415,15 +404,6 @@ class AppWindow(
             lp.topToTop = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
             binding.root.addView(preview, lp)
         }
-        surfaceView.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ -> view.invalidateOutline() }
-        (surfaceView as? SurfaceView)?.let { view ->
-            // SurfaceView also punches a hole in its parent. Its native radius must
-            // match the UI radius, otherwise that hole stays rectangular.
-            runCatching {
-                view.invokeMethod("setCornerRadius", args(windowConfig.windowRoundedCorner.dpToPx()), argTypes(Float::class.javaPrimitiveType!!))
-            }.onFailure { Log.w(TAG, "Surface corner radius unavailable", it) }
-        }
-
         // Show the correct icon immediately. Waiting for a task-stack callback left the
         // collapsed bubble blank or displaying a previous task's icon.
         startCmd?.componentName?.let { component ->
@@ -908,13 +888,18 @@ class AppWindow(
             originalHeight = binding.cvBackground.height
             binding.cvBackground.visibility = View.VISIBLE
 
-            binding.cvBackground.radius = windowConfig.windowRoundedCorner.dpToPx()
-            binding.cvBackground.clipToOutline = true
-            binding.cvParent.clipToOutline = true
+            // The window rounded-corner setting applies to the chrome only:
+            // header top corners and bottom bar. The content surface stays
+            // square between them, so it never gets clipped corners, dark
+            // corner fills or wallpaper leaking through native SurfaceView
+            // rounding.
+            binding.cvBackground.radius = 0f
+            binding.cvBackground.clipToOutline = false
+            binding.cvParent.clipToOutline = false
             binding.cvappIcon.radius = windowConfig.windowRoundedCorner.dpToPx()
 
 
-            binding.cvParent.radius = (windowConfig.windowRoundedCorner+2).dpToPx()
+            binding.cvParent.radius = windowConfig.windowRoundedCorner.dpToPx()
             originalWidth = binding.cvParent.width
             originalHeight = binding.cvParent.height
             binding.cvParent.visibility = View.VISIBLE
@@ -979,33 +964,24 @@ class AppWindow(
 
     private fun applyBottomBarBackground() {
         val radius = windowConfig.windowRoundedCorner.dpToPx().coerceAtLeast(0f)
+        // Rounded corners belong to the chrome only: top corners of the header
+        // (where the buttons are) and bottom corners of the footer (where the
+        // handle is). Content between them stays square.
+        binding.ibSuper.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(0xFF17181C.toInt())
+            cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+        }
         binding.rlBarControllerBottom.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(0xFF17181C.toInt())
             cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, radius, radius, radius, radius)
         }
-        binding.bottomCornerFill.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(0xFF17181C.toInt())
-        }
-        binding.bottomCornerFill.updateLayoutParams { height = radius.toInt().coerceAtLeast(1) }
-        val corner = radius.toInt().coerceAtLeast(1)
-        binding.topLeftCornerFill.updateLayoutParams {
-            width = corner
-            height = corner
-        }
-        binding.topRightCornerFill.updateLayoutParams {
-            width = corner
-            height = corner
-        }
-        binding.topLeftCornerFill.setFillColor(CornerWedgeView.DEFAULT_COLOR)
-        binding.topRightCornerFill.setFillColor(CornerWedgeView.DEFAULT_COLOR)
     }
 
     private fun setBottomBarVisible(show: Boolean) {
         if (!::binding.isInitialized) return
         binding.rlBarControllerBottom.visibility = if (show) View.VISIBLE else View.GONE
-        binding.bottomCornerFill.visibility = if (show) View.VISIBLE else View.GONE
         if (show) updatePinState()
     }
 
@@ -1536,9 +1512,6 @@ class AppWindow(
         if (useColoredHeader) {
             binding.ibSuper.backgroundTintList = ColorStateList.valueOf(headerColor)
             binding.rlBarControllerBottom.backgroundTintList = ColorStateList.valueOf(headerColor)
-            binding.bottomCornerFill.backgroundTintList = ColorStateList.valueOf(headerColor)
-            binding.topLeftCornerFill.setFillColor(headerColor)
-            binding.topRightCornerFill.setFillColor(headerColor)
             val darkTheme = (context.resources.configuration.uiMode and
                 Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             controllerContrastColor = if (MaterialColors.isColorLight(headerColor) xor darkTheme) {
@@ -1553,9 +1526,6 @@ class AppWindow(
         } else {
             binding.ibSuper.backgroundTintList = null
             binding.rlBarControllerBottom.backgroundTintList = null
-            binding.bottomCornerFill.backgroundTintList = null
-            binding.topLeftCornerFill.setFillColor(CornerWedgeView.DEFAULT_COLOR)
-            binding.topRightCornerFill.setFillColor(CornerWedgeView.DEFAULT_COLOR)
             controllerContrastColor = null
         }
         updatePinState()
