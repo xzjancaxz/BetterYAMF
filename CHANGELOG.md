@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.6
+
+- Fixed the sidebar bar and menu being separated from the right edge in
+  landscape: the display cutout reduced `resources.displayMetrics.widthPixels`
+  to 2294 while overlay windows use full 2400 px display coordinates. Sidebar
+  and menu positioning now uses the full physical display bounds including the
+  cutout, and the bar repositions immediately on configuration changes.
+- Horizontal menu positioning/dragging also uses the full display width, so the
+  favorites card and embedded picker sit flush against the edge in landscape.
+
+
 ## 1.5.5
 
 Sidebar recovery, favorites capacity and chrome-only rounded corners.
