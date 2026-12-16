@@ -30,9 +30,6 @@ object ITaskStackListenerProxy {
     private val removalStartedMethod: Method by lazy {
         CallbackNames::class.java.getDeclaredMethod("onTaskRemovalStarted")
     }
-    private val removedMethod: Method by lazy {
-        CallbackNames::class.java.getDeclaredMethod("onTaskRemoved")
-    }
 
     @Suppress("UNUSED_PARAMETER")
     fun newInstance(

@@ -96,8 +96,18 @@ object YAMFManagerProxy : IYAMFManager, DeathRecipient {
         service?.createWindowUserspace(appInfo)
     }
 
+    val isLinked: Boolean
+        get() = service != null
+
     override fun getAppListAsync(callback: IAppListCallback) {
-        service?.getAppListAsync(callback)
+        val current = service
+        if (current == null) {
+            // Never leave the sidebar/app-list spinner waiting forever when
+            // the Xposed service is not linked yet.
+            runCatching { callback.onAppListFinished() }
+            return
+        }
+        current.getAppListAsync(callback)
     }
 
     override fun getAppIcon(callback: IAppIconCallback, appInfo: AppInfo) {

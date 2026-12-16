@@ -10,8 +10,9 @@ A performance-focused fork of [reYAMF](https://github.com/JuanArton/reYAMF), wit
 ![Preview](Preview/preview.gif)
 
 ## Requirements
-- Android 13+ (>= api 33)
-- LSPosed
+- Android 13+ (>= api 33); optimized for Android 14 (API 34)
+- Root + LSPosed/Vector
+- No cloud account: configuration and favorites stay on the device
 
 ## Features
 - Quick launch use gesture.
@@ -22,14 +23,15 @@ A performance-focused fork of [reYAMF](https://github.com/JuanArton/reYAMF), wit
 - Automatic cleanup when the hosted task is killed, with reliable floating-ball icon and touch interaction recovery.
 - All reYAMF features are supported.
 
-## Launch by gesture like hyperOS
-- Select Launcher3 or pixel launcher in LSP module working area.
+## Launch by gesture like HyperOS
+- Enable the module in LSPosed and select both **System Framework (`android`)** and your launcher (`com.motorola.launcher3`, `com.android.launcher3` or `com.google.android.apps.nexuslauncher`) in the module scope.
+- Reboot after enabling or updating the module so `system_server` loads the matching version.
 
 ## How to install
 - Grab the latest APK from the [releases section](https://github.com/xzjancaxz/BetterYAMF/releases)
-- Install it
-- Enable module in LSPosed
-- Go to Accessibility Settings and enable BetterYAMF accessibility service
+- Install it over the previous version (`pm install -r -d` keeps favorites/config) or normally from the file manager
+- Enable the module in LSPosed and scope it to **System Framework (`android`)** plus your launcher
+- Grant "Display over other apps" (`SYSTEM_ALERT_WINDOW`) for the sidebar and floating windows
 - Reboot
 
 ## Build locally
@@ -39,7 +41,10 @@ A performance-focused fork of [reYAMF](https://github.com/JuanArton/reYAMF), wit
 ```
 
 The installable debug APK is generated at `app/build/outputs/apk/debug/app-debug.apk`.
-The tagged GitHub release uses the signed `release` variant.
+A tagged GitHub release builds the `release` variant; it is signed with the fixed
+CI release keystore when the repository Actions secrets are configured. Without
+those secrets a tagged release is rejected, while manual branch builds may fall
+back to debug signing for testing only.
 
 ## GitHub Actions release
 Push a version tag to build, test, sign, and publish an APK automatically:
@@ -53,11 +58,14 @@ the **Actions** tab performs the same build and test steps without creating a re
 
 Release signing is supplied by repository Actions secrets (`RELEASE_KEYSTORE_BASE64`,
 `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD`); the
-keystore is decoded only inside the ephemeral runner and is never committed.
+keystore is decoded only inside the ephemeral runner and is never committed. All
+four secrets are required for a tag release; fixed signing keeps updates installable
+without wiping app data. Preview builds use the debug variant and must not be used
+as production updates.
 
-## "API" 
-- Broadcast `com.buildsession.betterYAMF.action.CURRENT_TO_WINDOW` to float the currently visible app
-- Maybe more to come
+## Controls
+- Use the Quick Settings tiles (New window / Enter window / Reset all windows) and the sidebar menu.
+- The old unauthenticated `CURRENT_TO_WINDOW` broadcast API has been removed; launcher-to-module requests are authenticated per boot.
 
 ## Issues
 - The system will crash if the module is different from the injected version, its an xposed thing
@@ -67,7 +75,12 @@ keystore is decoded only inside the ephemeral runner and is never committed.
 
 ## TODO
 - Improve compatibility with vendor-specific Quickstep forks.
-- Add signed production builds for stable release channels.
+- Add more automated device tests for vendor-specific launchers.
+
+## License / third-party notices
+This fork derives from [reYAMF](https://github.com/JuanArton/reYAMF); review the upstream
+project's licensing before redistributing. Files under `com.qauxv` keep their original
+AGPL-3.0-or-later headers and attributions.
 
 ## Contributors List
 <!-- readme: contributors -start -->

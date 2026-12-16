@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,6 +22,31 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Validate release tag and version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "Manual branch build: skipping tag/version validation (no release will be published)."
+            exit 0
+          fi
+          TAG="${GITHUB_REF_NAME}"
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Invalid release tag '$TAG' (expected vX.Y.Z)"
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          GRADLE_VERSION="$(grep -oE 'baseVersionName[[:space:]]*=[[:space:]]*"[^"]+"' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)"/\1/')"
+          if [ "$VERSION" != "$GRADLE_VERSION" ]; then
+            echo "::error::Tag version $VERSION does not match app/build.gradle.kts baseVersionName $GRADLE_VERSION"
+            exit 1
+          fi
+          if ! grep -q "^## ${VERSION}$" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## $VERSION' section"
+            exit 1
+          fi
+          echo "Validated release $TAG against Gradle version $GRADLE_VERSION"
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -34,19 +63,31 @@ jobs:
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
 
-      # A fork without the release secrets must still be able to publish. The
-      # APK then keeps the debug certificate, which is also what the preview
-      # builds use, so it installs over a previous install without wiping data.
+      # A tagged release requires a fixed keystore through the four Actions
+      # secrets so every release is updateable over the previous one. Manual
+      # branch dispatches may build debug-signed artifacts for testing only.
       - name: Decode release keystore
         id: keystore
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            if [ -z "$RELEASE_STORE_PASSWORD" ] || [ -z "$RELEASE_KEY_ALIAS" ] || [ -z "$RELEASE_KEY_PASSWORD" ]; then
+              echo "::error::Incomplete release signing secrets; all four RELEASE_* secrets are required"
+              exit 1
+            fi
             echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/betteryamf-release.keystore"
+            test -s "$RUNNER_TEMP/betteryamf-release.keystore"
             echo "available=true" >> "$GITHUB_OUTPUT"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "::error::Tagged releases require RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS and RELEASE_KEY_PASSWORD secrets"
+            exit 1
           else
-            echo "No release keystore configured; the APK will be debug signed."
+            echo "::warning::No release keystore configured; this manual build uses debug signing for testing only"
             echo "available=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -59,16 +100,30 @@ jobs:
         run: ./gradlew assembleRelease testDebugUnitTest lintDebug --stacktrace
 
       - name: Prepare APK
+        env:
+          KEYSTORE_AVAILABLE: ${{ steps.keystore.outputs.available }}
         run: |
+          set -euo pipefail
           mkdir -p release
-          OUT="release/BetterYAMF-${GITHUB_REF_NAME}.apk"
+          SAFE_REF="$(printf '%s' "${GITHUB_REF_NAME}" | sed -E 's/[^A-Za-z0-9._-]+/-/g')"
+          test -n "$SAFE_REF"
+          OUT="release/BetterYAMF-${SAFE_REF}.apk"
           SRC="app/build/outputs/apk/release/app-release.apk"
           [ -f "$SRC" ] || SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
 
           BT="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)"
-          if "$BT/apksigner" verify "$SRC" >/dev/null 2>&1; then
+          if [ "$KEYSTORE_AVAILABLE" = "true" ]; then
+            if ! "$BT/apksigner" verify "$SRC" >/dev/null 2>&1; then
+              echo "::error::Release APK is not signed with the configured release keystore"
+              exit 1
+            fi
             cp "$SRC" "$OUT"
           else
+            if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+              echo "::error::Tagged release cannot be debug signed"
+              exit 1
+            fi
+            echo "::warning::Manual build without release keystore: debug signing only"
             KS="$HOME/.android/debug.keystore"
             if [ ! -f "$KS" ]; then
               keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
@@ -80,11 +135,12 @@ jobs:
               --ks-key-alias androiddebugkey --out "$OUT" "$RUNNER_TEMP/aligned.apk"
           fi
           "$BT/apksigner" verify --print-certs "$OUT" | head -5
+          echo "APK_NAME=$(basename "$OUT")" >> "$GITHUB_ENV"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BetterYAMF-${{ github.ref_name }}
+          name: BetterYAMF-${{ env.APK_NAME }}
           path: release/*.apk
           if-no-files-found: error
 

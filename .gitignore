@@ -15,3 +15,12 @@
 local.properties
 /Documents/
 /upload.bat
+
+# Generated IDE/build artifacts and APKs (never commit binaries)
+.idea/
+.kotlin/
+app/debug/
+app/release/
+*.apk
+*.dm
+output-metadata.json

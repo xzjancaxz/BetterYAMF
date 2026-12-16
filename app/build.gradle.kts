@@ -1,4 +1,3 @@
-import java.io.ByteArrayOutputStream
 
 plugins {
     alias(libs.plugins.android.application)
@@ -79,7 +78,7 @@ android {
         buildConfig = true
     }
     lint {
-        abortOnError = false
+        abortOnError = true
     }
 }
 
@@ -98,7 +97,6 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
-    implementation(libs.androidx.preference.ktx)
 
     compileOnly(project(":android-stub"))
     compileOnly(libs.rikka.hidden.stub)
@@ -113,20 +111,12 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.lifecycle.livedata.ktx)
 
-    //flexbox
-    implementation(libs.flexbox)
-
     //dynamicanimation
     implementation(libs.androidx.dynamicanimation.ktx)
 
     //gson
     implementation(libs.gson)
 
-    //material
-    implementation(libs.material)
-
-    //glide
-    implementation (libs.glide)
 
     //lifecycle service
     implementation(libs.androidx.lifecycle.service)
@@ -141,28 +131,3 @@ dependencies {
     ksp(libs.hilt.android.compiler)
     ksp(libs.androidx.hilt.compiler)
 }
-
-val gitHash: String
-    get() {
-        val out = ByteArrayOutputStream()
-        val cmd = exec {
-            commandLine("git", "rev-parse", "--short", "HEAD")
-            standardOutput = out
-            isIgnoreExitValue = true
-        }
-        return if (cmd.exitValue == 0)
-            out.toString().trim()
-        else
-            "(error)"
-    }
-
-val isDirty: Boolean
-    get() {
-        val out = ByteArrayOutputStream()
-        exec {
-            commandLine("git", "diff", "--stat")
-            standardOutput = out
-            isIgnoreExitValue = true
-        }
-        return out.size() != 0
-    }
