@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.4
 
 Security, reliability and maintainability audit follow-up.
 
