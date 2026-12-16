@@ -103,8 +103,16 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          set -o pipefail
-          ./gradlew assembleRelease testDebugUnitTest lintDebug --stacktrace 2>&1 | tee build.log
+          set +e
+          ./gradlew --no-daemon assembleDebug 2>&1 | tee build.log
+          rc1=${PIPESTATUS[0]}
+          if [ "$rc1" -eq 0 ]; then
+            ./gradlew --no-daemon assembleRelease testDebugUnitTest lintDebug --stacktrace 2>&1 | tee -a build.log
+            rc=${PIPESTATUS[0]}
+          else
+            rc=$rc1
+          fi
+          exit "$rc"
 
       - name: Upload diagnostic log to preview
         if: always() && github.ref == 'refs/heads/main'
@@ -154,11 +162,20 @@ jobs:
           "$BT/apksigner" verify --print-certs "$OUT" | head -5
           echo "APK_NAME=$(basename "$OUT")" >> "$GITHUB_ENV"
 
-      - name: Upload diagnostic APK to preview
+      - name: Upload diagnostic APK and schema to preview
         if: success() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload preview release/*.apk --repo "$GITHUB_REPOSITORY" --clobber || true
+        run: |
+          gh release upload preview release/*.apk --repo "$GITHUB_REPOSITORY" --clobber || true
+          SCHEMA="$(find app/schemas -name '5.json' | head -1)"
+          if [ -n "$SCHEMA" ]; then
+            echo "Schema: $SCHEMA"
+            cp "$SCHEMA" reyamf-5.json
+            gh release upload preview reyamf-5.json --repo "$GITHUB_REPOSITORY" --clobber || true
+          else
+            echo "No generated schema found"
+          fi
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
