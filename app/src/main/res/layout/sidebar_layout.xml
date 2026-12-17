@@ -15,7 +15,7 @@
         android:layout_width="20dp"
         android:layout_height="75dp"
         android:elevation="2dp"
-        android:layout_marginStart="3dp"
+        android:layout_marginStart="0dp"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 

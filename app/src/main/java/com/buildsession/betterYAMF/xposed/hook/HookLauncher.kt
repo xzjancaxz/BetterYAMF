@@ -133,6 +133,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
     // Rotation may restore Quickstep's cached Overview state after the normal
     // configuration callback. Keep a short-lived cleanup flag for that window.
     @Volatile private var mRotationCleanupPending = false
+    @Volatile private var rotationCleanupGeneration = 0
     private var gestureWindowWidth = 280
     private var gestureWindowHeight = 380
     private var dropCorner = 0
@@ -344,7 +345,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     if (!configReceiverReady || !forceNormalReceiverReady || !configReceived) {
                         val app = AndroidAppHelper.currentApplication()
                         if (app != null) {
-                            ensureBridge(app, resetAttempts = bridgeToken == null)
+                            ensureBridge(app)
                             ensureConfigReceiver(app)
                             ensureForceNormalReceiver(app)
                             if (!configReceived) requestLauncherConfig(app)
@@ -357,14 +358,20 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
                     val context = AndroidAppHelper.currentApplication() ?: return
                     if (action == MotionEvent.ACTION_DOWN) {
+                        // A real touch cancels any delayed rotation cleanup so it
+                        // cannot close an Overview/menu the user just opened.
+                        if (mRotationCleanupPending) {
+                            rotationCleanupGeneration++
+                            mRotationCleanupPending = false
+                        }
                         updateDimensions(context)
                         val wm = context.getSystemService(android.content.Context.WINDOW_SERVICE) as WindowManager
                         mCurrentRotation = wm.defaultDisplay.rotation
-                        val rawX = event.rawX
-                        val rawY = event.rawY
-                        mIsAlreadyVisual = Build.VERSION.SDK_INT >= 35 || if (mCurrentRotation == 0) true
-                        else if (mScreenWidth > mScreenHeight) rawX > mScreenHeight + 100 || rawY > mScreenHeight + 100
-                        else rawX > mScreenWidth + 100 || rawY > mScreenWidth + 100
+                        // InputMonitor raw coordinates are in the natural display
+                        // orientation before API 35 and already visual from API 35
+                        // onward. The old bounds heuristic misclassified half of
+                        // the landscape screen depending on x/y coordinates.
+                        mIsAlreadyVisual = Build.VERSION.SDK_INT >= 35 || mCurrentRotation == 0
                     }
 
                     val rawX = event.rawX
@@ -383,10 +390,18 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             mStartX = correctedX
                             mStartY = correctedY
                             mGestureDownTime = event.eventTime
-                            mCurrentTaskId = runCatching { captureTopTask(context) }.getOrDefault(-1)
                             val landscape = mScreenWidth > mScreenHeight
-                            mIsPotentialSwipeUp = nativeAvailable && mCurrentTaskId != -1 && event.pointerCount == 1 &&
-                                correctedY > mScreenHeight * if (landscape) .90f else .94f
+                            val nearBottom = correctedY > mScreenHeight *
+                                (if (landscape) .90f else .94f)
+                            // Avoid a binder IPC (getRunningTasks) on every touch:
+                            // only a touch near the bottom can start the gesture.
+                            mCurrentTaskId = if (nearBottom) {
+                                runCatching { captureTopTask(context) }.getOrDefault(-1)
+                            } else {
+                                -1
+                            }
+                            mIsPotentialSwipeUp = nativeAvailable && mCurrentTaskId != -1 &&
+                                event.pointerCount == 1 && nearBottom
                             if (mIsPotentialSwipeUp) {
                                 val topInset = (context.getSystemService(android.content.Context.WINDOW_SERVICE) as WindowManager)
                                     .currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
@@ -508,20 +523,31 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
             val launcherClass = XposedHelpers.findClass("com.android.launcher3.Launcher", lpparam.classLoader)
             XposedBridge.hookAllMethods(launcherClass, "onHandleConfigurationChanged", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
+                    rotationCleanupGeneration++
                     mRotationCleanupPending = true
                     nativeTransition.abort()
                     resetGestureTracking(removeZone = true)
                 }
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val launcher = param.thisObject
+                    val generation = rotationCleanupGeneration
                     log(TAG, "Launcher configuration changed; resetting Quickstep state")
                     forceLauncherNormal(launcher)
                     // The platform rotation transition can re-apply its cached
                     // Overview state near the end of the ~700 ms display change.
-                    mMainHandler.postDelayed({ forceLauncherNormal(launcher) }, 140L)
+                    // Timers carry a generation token and are cancelled as soon as
+                    // the user touches the launcher, so they cannot close a view
+                    // the user opened during the cleanup window.
                     mMainHandler.postDelayed({
-                        forceLauncherNormal(launcher)
-                        mRotationCleanupPending = false
+                        if (generation == rotationCleanupGeneration && mRotationCleanupPending) {
+                            forceLauncherNormal(launcher)
+                        }
+                    }, 140L)
+                    mMainHandler.postDelayed({
+                        if (generation == rotationCleanupGeneration && mRotationCleanupPending) {
+                            forceLauncherNormal(launcher)
+                            mRotationCleanupPending = false
+                        }
                     }, 760L)
                 }
             })
@@ -532,13 +558,18 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val launcher = param.thisObject
                     if (!mRotationCleanupPending) return
+                    val generation = rotationCleanupGeneration
                     log(TAG, "Launcher resumed during rotation; restoring NORMAL")
                     forceLauncherNormal(launcher)
                     mMainHandler.postDelayed({
-                        if (mRotationCleanupPending) forceLauncherNormal(launcher)
+                        if (generation == rotationCleanupGeneration && mRotationCleanupPending) {
+                            forceLauncherNormal(launcher)
+                        }
                     }, 180L)
                     mMainHandler.postDelayed({
-                        if (mRotationCleanupPending) forceLauncherNormal(launcher)
+                        if (generation == rotationCleanupGeneration && mRotationCleanupPending) {
+                            forceLauncherNormal(launcher)
+                        }
                     }, 900L)
                 }
             })
@@ -809,8 +840,9 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
         // log(TAG, "hooking taskbar ${lpparam.packageName}")
         loadClass("com.android.launcher3.taskbar.TaskbarActivityContext").apply {
             findMethodOrNull { name == "startItemInfoActivity" }
-                ?.hookReplace {
+                ?.hookBefore {
                     runCatching {
+                        if (!hookTaskbarEnabled) return@runCatching
                         val infoIntent = it.args.getOrNull(0)
                             ?.invokeMethodAutoAs<Intent>("getIntent")
                             ?: return@runCatching
@@ -821,7 +853,11 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             putExtra(YAMFManager.EXTRA_COMPONENT_NAME, component)
                             putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_TASKBAR)
                         }
-                        sendSignedBridgeBroadcast(app, intent)
+                        // Only swallow the original click when the signed request
+                        // was actually delivered; otherwise let the normal action run.
+                        if (sendSignedBridgeBroadcast(app, intent)) {
+                            it.result = Unit
+                        }
                     }.onFailure { error -> log(TAG, "taskbar item click failed", error) }
                 }
             val classWorkspaceiteminfo =
@@ -829,6 +865,7 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
             findMethod { name == "onTaskbarIconClicked" }
                 .hookBefore {
                     runCatching {
+                        if (!hookTaskbarEnabled) return@runCatching
                         val tag = it.args.getOrNull(0)?.invokeMethodAuto("getTag")
                             ?: return@runCatching
                         if (classWorkspaceiteminfo.isInstance(tag)) {
@@ -842,8 +879,9 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 putExtra(YAMFManager.EXTRA_COMPONENT_NAME, component)
                                 putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_TASKBAR)
                             }
-                            sendSignedBridgeBroadcast(app, intent)
-                            it.result = Unit
+                            if (sendSignedBridgeBroadcast(app, intent)) {
+                                it.result = Unit
+                            }
                         }
                     }.onFailure { error -> log(TAG, "taskbar icon click failed", error) }
                 }
@@ -905,8 +943,11 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                         putExtra(YAMFManager.EXTRA_SOURCE, YAMFManager.SOURCE_POPUP)
                                     }
                                     val app = AndroidAppHelper.currentApplication()
-                                    if (app != null) {
-                                        sendSignedBridgeBroadcast(app, intent)
+                                        ?: return@runCatching
+                                    if (!sendSignedBridgeBroadcast(app, intent)) {
+                                        // Let the original shortcut launch the app
+                                        // normally instead of losing the click.
+                                        return@runCatching
                                     }
                                     val target = XposedHelpers.getObjectField(
                                         shortcut, "mTarget"

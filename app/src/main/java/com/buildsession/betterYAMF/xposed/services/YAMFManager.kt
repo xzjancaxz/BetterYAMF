@@ -17,6 +17,7 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.os.Binder
 import android.os.Build
+import android.os.IBinder
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -101,21 +102,25 @@ object YAMFManager : IYAMFManager.Stub() {
 
     /**
      * Consumes a recent synthetic back marker for [displayId]/[taskId].
-     * Returns true only on the first eligible finish attempt inside the short
-     * correlation window. Cancelling a root close without in-app history is
-     * then decided by the caller.
+     * Returns true only on the first eligible finish attempt for the exact
+     * injected task inside the correlation window. The window is generous
+     * enough for a slow/blocked app to process the injected Back (3 s), and a
+     * wildcard is never used when either task id is unknown: letting a
+     * legitimate root close proceed is safer than cancelling an unrelated
+     * finish. Cancelling a root close without in-app history is then decided by
+     * the caller.
      */
     fun consumeSyntheticBackForRoot(
         displayId: Int,
         taskId: Int,
-        windowMs: Long = 750L
+        windowMs: Long = 3000L
     ): Boolean {
         if (displayId <= 0) return false
         val now = SystemClock.uptimeMillis()
         var matched = false
         syntheticBackMarks.computeIfPresent(displayId) { _, mark ->
             val fresh = now >= mark.timestamp && now - mark.timestamp <= windowMs
-            val taskMatches = mark.taskId <= 0 || taskId <= 0 || mark.taskId == taskId
+            val taskMatches = mark.taskId > 0 && taskId > 0 && mark.taskId == taskId
             if (fresh && taskMatches) {
                 matched = true
                 null
@@ -174,13 +179,10 @@ object YAMFManager : IYAMFManager.Stub() {
         }.getOrNull()
     }
 
-    /** True for the stock/Motorola/Pixel launcher and the resolved home app. */
+    /** True for the stock/Motorola/Pixel launcher or the resolved default home. */
     fun isLauncherPackage(pkg: String?): Boolean {
         if (pkg.isNullOrBlank()) return false
-        if (pkg in LAUNCHER_PACKAGES) return true
-        if (pkg == defaultHomePackage) return true
-        return pkg.contains("launcher", ignoreCase = true) &&
-            !pkg.contains("service", ignoreCase = true)
+        return pkg in LAUNCHER_PACKAGES || pkg == defaultHomePackage
     }
 
     /**
@@ -209,6 +211,10 @@ object YAMFManager : IYAMFManager.Stub() {
     @Volatile
     private var openWindowCount = 0
     private val iOpenCountListenerSet = ConcurrentHashMap.newKeySet<IOpenCountListener>()
+    private val openCountDeathRecipients = ConcurrentHashMap<IBinder, IBinder.DeathRecipient>()
+    private val appIconExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "yamf-app-icon").apply { isDaemon = true }
+    }
     lateinit var activityManagerService: Any
     var currentDisplayId = 0
         private set
@@ -243,20 +249,18 @@ object YAMFManager : IYAMFManager.Stub() {
                         // Smooth freeform tracking: a newly launched freeform
                         // activity becomes the tracked task; when a tracked task
                         // leaves freeform for fullscreen, close its overlay
-                        // without removing the task.
-                        if (config.windowMode == 1) {
-                            // RunningTaskInfo has no public "windowingMode" field on
-                            // every build; reading it blindly throws NoSuchFieldError
-                            // inside system_server and takes the phone down. Treat an
-                            // unknown mode as "no change" instead of fullscreen.
-                            val windowingMode = runCatching {
-                                XposedHelpers.getIntField(taskInfo, "windowingMode")
-                            }.getOrElse {
-                                runCatching {
-                                    XposedHelpers.callMethod(taskInfo, "getWindowingMode") as Int
-                                }.getOrDefault(-1)
-                            }
-                            if (windowingMode == WINDOWING_MODE_FREEFORM) {
+                        // without removing the task. Cleanup runs regardless of
+                        // the current mode, so switching to legacy with a live
+                        // smooth task cannot leave stale task IDs behind.
+                        val windowingMode = runCatching {
+                            XposedHelpers.getIntField(taskInfo, "windowingMode")
+                        }.getOrElse {
+                            runCatching {
+                                XposedHelpers.callMethod(taskInfo, "getWindowingMode") as Int
+                            }.getOrDefault(-1)
+                        }
+                        if (windowingMode == WINDOWING_MODE_FREEFORM) {
+                            if (config.windowMode == 1) {
                                 smoothConvertingTasks.remove(taskInfo.taskId)
                                 val topActivity = taskInfo.topActivity
                                 if (topActivity != null && pendingSmoothFreeformApps.contains(topActivity)) {
@@ -265,20 +269,22 @@ object YAMFManager : IYAMFManager.Stub() {
                                     // Trigger a config change to apply spoofing/scaling immediately
                                     switchToSmoothFreeform(taskInfo.taskId)
                                 }
-                            } else if (windowingMode == WINDOWING_MODE_FULLSCREEN) {
-                                // A pending smooth launch that ended fullscreen
-                                // will never become freeform; drop it so it cannot
-                                // affect a later launch of the same component.
-                                taskInfo.topActivity?.let { pendingSmoothFreeformApps.remove(it) }
-                                if (smoothConvertingTasks.remove(taskInfo.taskId)) {
-                                    // Stale event emitted by moveTaskToFront()
-                                    // before the freeform WCT was applied.
-                                } else if (smoothFreeformTasks.remove(taskInfo.taskId)) {
-                                    smoothFreeformBounds.remove(taskInfo.taskId)
-                                    activeWindows.values.toList().forEach { window ->
-                                        if (window.currentTaskId == taskInfo.taskId) {
-                                            window.onSmoothTaskLeftFreeform()
-                                        }
+                            } else {
+                                smoothConvertingTasks.remove(taskInfo.taskId)
+                            }
+                        } else if (windowingMode == WINDOWING_MODE_FULLSCREEN) {
+                            // A pending smooth launch that ended fullscreen
+                            // will never become freeform; drop it so it cannot
+                            // affect a later launch of the same component.
+                            taskInfo.topActivity?.let { pendingSmoothFreeformApps.remove(it) }
+                            if (smoothConvertingTasks.remove(taskInfo.taskId)) {
+                                // Stale event emitted by moveTaskToFront()
+                                // before the freeform WCT was applied.
+                            } else if (smoothFreeformTasks.remove(taskInfo.taskId)) {
+                                smoothFreeformBounds.remove(taskInfo.taskId)
+                                activeWindows.values.toList().forEach { window ->
+                                    if (window.currentTaskId == taskInfo.taskId) {
+                                        window.onSmoothTaskLeftFreeform()
                                     }
                                 }
                             }
@@ -566,7 +572,7 @@ object YAMFManager : IYAMFManager.Stub() {
             }
         }
         if (toRemove.isNotEmpty()) {
-            iOpenCountListenerSet.removeAll(toRemove)
+            toRemove.forEach { unregisterOpenCountListener(it) }
         }
     }
 
@@ -623,6 +629,10 @@ object YAMFManager : IYAMFManager.Stub() {
     }.getOrNull()
 
     fun createWindow(startCmd: StartCmd?) {
+        if (!Instances.isInitialized) {
+            log(TAG, "createWindow ignored: Instances not initialized")
+            return
+        }
         Instances.iStatusBarService.collapsePanels()
         
         val isSmooth = config.windowMode == 1
@@ -665,6 +675,9 @@ object YAMFManager : IYAMFManager.Stub() {
     private fun launchSmoothFreeform(resolvedCmd: StartCmd?, taskId: Int) {
         fun startFreshSmooth() {
             val targetComponent = resolvedCmd?.componentName ?: return
+            pendingSmoothFreeformApps.add(targetComponent)
+            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+            mainHandler.postDelayed({ pendingSmoothFreeformApps.remove(targetComponent) }, 5000L)
             val options = android.app.ActivityOptions.makeBasic()
             XposedHelpers.callMethod(
                 options, "setLaunchWindowingMode", WINDOWING_MODE_FREEFORM
@@ -689,7 +702,10 @@ object YAMFManager : IYAMFManager.Stub() {
                     options.toBundle(),
                     userHandle
                 )
-            }.onFailure { log(TAG, "startFreshSmooth failed", it) }
+            }.onFailure {
+                pendingSmoothFreeformApps.remove(targetComponent)
+                log(TAG, "startFreshSmooth failed", it)
+            }
         }
         // Launch Method in smooth mode: Start Activity opens a fresh freeform
         // activity; Move Task / Hybrid move the existing task when known
@@ -744,10 +760,16 @@ object YAMFManager : IYAMFManager.Stub() {
             XposedHelpers.callMethod(
                 Instances.activityTaskManager, "getTasks", Int.MAX_VALUE, false, false, -1
             ) as List<*>
-        }.getOrNull() ?: return false
+        }.getOrNull() ?: run {
+            smoothConvertingTasks.remove(taskId)
+            return false
+        }
         val taskInfo = runningTasks.find {
             runCatching { XposedHelpers.getIntField(it, "taskId") == taskId }.getOrDefault(false)
-        } ?: return false
+        } ?: run {
+            smoothConvertingTasks.remove(taskId)
+            return false
+        }
         smoothFreeformTasks.add(taskId)
         return runCatching {
             val classLoader = Instances.systemContext.classLoader
@@ -912,20 +934,43 @@ object YAMFManager : IYAMFManager.Stub() {
     override fun getOpenWindowCount(): Int = openWindowCount
 
     override fun registerOpenCountListener(iOpenCountListener: IOpenCountListener) {
+        val binder = runCatching { iOpenCountListener.asBinder() }.getOrNull()
+        if (binder == null || !binder.isBinderAlive) return
         iOpenCountListenerSet.add(iOpenCountListener)
+        val recipient = IBinder.DeathRecipient {
+            iOpenCountListenerSet.remove(iOpenCountListener)
+            openCountDeathRecipients.remove(binder)
+        }
+        runCatching { binder.linkToDeath(recipient, 0) }
+            .onSuccess { openCountDeathRecipients[binder] = recipient }
+            .onFailure {
+                iOpenCountListenerSet.remove(iOpenCountListener)
+                return
+            }
         runCatching {
             iOpenCountListener.onUpdate(openWindowCount)
         }.onFailure { error ->
             log(TAG, "open count listener failed on registration", error)
+            unregisterOpenCountListener(iOpenCountListener)
         }
     }
 
     override fun unregisterOpenCountListener(iOpenCountListener: IOpenCountListener?) {
+        if (iOpenCountListener == null) return
         iOpenCountListenerSet.remove(iOpenCountListener)
+        val binder = runCatching { iOpenCountListener.asBinder() }.getOrNull()
+        val recipient = binder?.let { openCountDeathRecipients.remove(it) }
+        if (binder != null && recipient != null) {
+            runCatching { binder.unlinkToDeath(recipient, 0) }
+        }
     }
 
     override fun currentToWindow() {
         runMain {
+            if (!Instances.isInitialized) {
+                log(TAG, "currentToWindow ignored: Instances not initialized")
+                return@runMain
+            }
             // Find the top non-launcher root task on the main display.
             // getTopRootTask(0) may return the launcher's Overview task when
             // the user is in recents, which must be skipped.
@@ -971,6 +1016,10 @@ object YAMFManager : IYAMFManager.Stub() {
 
     override fun resetAllWindow() {
         runMain {
+            if (!Instances.isInitialized) {
+                log(TAG, "resetAllWindow ignored: Instances not initialized")
+                return@runMain
+            }
             Instances.iStatusBarService.collapsePanels()
             activeWindows.values.toList().forEach { window ->
                 runCatching { window.resetWindowSizeAndPosition() }
@@ -1095,41 +1144,45 @@ object YAMFManager : IYAMFManager.Stub() {
         }.onFailure { log(TAG, "app list invalidation receiver failed", it) }
     }
 
-    //Might be useful in the future
     override fun getAppIcon(callback: IAppIconCallback, appInfo: AppInfo) {
-        runMain {
-            val drawable = appInfo.activityInfo.loadIcon(Instances.packageManager)
-
-            val bitmap = when (drawable) {
-                is BitmapDrawable -> drawable.bitmap
-                is AdaptiveIconDrawable -> {
-                    val size = 108
-                    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(bitmap)
-                    drawable.setBounds(0, 0, canvas.width, canvas.height)
-                    drawable.draw(canvas)
-                    bitmap
-                }
-                else -> {
-                    val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: 1
-                    val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: 1
-                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(bitmap)
-                    drawable.setBounds(0, 0, canvas.width, canvas.height)
-                    drawable.draw(canvas)
-                    bitmap
-                }
+        if (!Instances.isInitialized) return
+        runCatching {
+            appIconExecutor.execute {
+                runCatching {
+                    val icon = appInfo.activityInfo.loadIcon(Instances.packageManager)
+                    val bitmap = when (icon) {
+                        is BitmapDrawable -> icon.bitmap
+                        is AdaptiveIconDrawable -> {
+                            val size = 108
+                            Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bmp ->
+                                val canvas = Canvas(bmp)
+                                icon.setBounds(0, 0, canvas.width, canvas.height)
+                                icon.draw(canvas)
+                            }
+                        }
+                        else -> {
+                            val width = icon.intrinsicWidth.takeIf { it > 0 } ?: 1
+                            val height = icon.intrinsicHeight.takeIf { it > 0 } ?: 1
+                            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bmp ->
+                                val canvas = Canvas(bmp)
+                                icon.setBounds(0, 0, canvas.width, canvas.height)
+                                icon.draw(canvas)
+                            }
+                        }
+                    }
+                    val stream = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                    runCatching { bitmap.recycle() }
+                    runCatching { callback.onResult(stream.toByteArray()) }
+                        .onFailure { log(TAG, "getAppIcon callback failed", it) }
+                }.onFailure { log(TAG, "getAppIcon failed", it) }
             }
-
-            val stream = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-            val byteArray = stream.toByteArray()
-            callback.onResult(byteArray)
-        }
+        }.onFailure { log(TAG, "Unable to schedule getAppIcon", it) }
     }
 
     override fun collapseStatusBarPanel() {
         runMain {
+            if (!Instances.isInitialized) return@runMain
             Instances.iStatusBarService.collapsePanels()
         }
     }

@@ -89,6 +89,10 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <receiver
+            android:name=".manager.broadcastreceiver.SidebarRestoreReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
         <meta-data
             android:name="xposedmodule"

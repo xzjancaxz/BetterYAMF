@@ -59,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import javax.inject.Inject
 import com.buildsession.betterYAMF.common.model.Config as YAMFConfig
@@ -92,6 +93,11 @@ class SidebarMenuService() : LifecycleService() {
     private var favoriteCount = 0
     private var favoriteFlowJob: Job? = null
     private var isHiding = false
+    private var menuFilterJob: Job? = null
+    private val menuLabels = HashMap<String, String>()
+    private var expandedMenuHeight = 0
+    private var serviceStopped = false
+    private var isDestroyedService = false
 
 
     private var colorString = "#FFFFFF"
@@ -172,6 +178,7 @@ class SidebarMenuService() : LifecycleService() {
      * stays attached while the app process is still alive.
      */
     override fun onDestroy() {
+        isDestroyedService = true
         // Restore the bar before detaching the last menu overlay window so the
         // process never has zero overlay windows (which lets a task-removed
         // process be killed by the system on this ROM).
@@ -253,11 +260,34 @@ class SidebarMenuService() : LifecycleService() {
 
                 override fun onAppListFinished() {
                     lifecycleScope.launch(Dispatchers.Main) {
+                        val installed = receivedApps.toList()
                         val commonApps = sidebarApp.filter { app1 ->
-                            receivedApps.any { app2 ->
-                                app1.activityInfo.componentName == app2.activityInfo.componentName
+                            installed.any { app2 ->
+                                app1.activityInfo.componentName == app2.activityInfo.componentName &&
+                                    app1.userId == app2.userId
                             }
                         }.toMutableList()
+
+                        // Favorites whose component/user no longer exists can never
+                        // be shown, edited or removed from the grid, yet Room's
+                        // transactional limit still counts them. Prune them when the
+                        // module returns a non-empty installed list.
+                        if (installed.isNotEmpty()) {
+                            val valid = installed.map { it.activityInfo.componentName to it.userId }.toHashSet()
+                            val orphans = sidebarApp.filter { app ->
+                                (app.activityInfo.componentName to app.userId) !in valid
+                            }
+                            if (orphans.isNotEmpty()) {
+                                lifecycleScope.launch(Dispatchers.IO) {
+                                    val removed = orphans.count { orphan ->
+                                        runCatching { iReyamfRepository.deleteAppInfo(orphan) }.isSuccess
+                                    }
+                                    if (removed > 0) {
+                                        withContext(Dispatchers.Main) { getSidebarApp(showLoading = false) }
+                                    }
+                                }
+                            }
+                        }
 
                         favoriteCount = commonApps.size
                         rvAdapter.setData(commonApps)
@@ -275,6 +305,7 @@ class SidebarMenuService() : LifecycleService() {
     private fun handleSidebar() {
 
         binding.ivExtraTool.setOnClickListener {
+            if (isHiding) return@setOnClickListener
             // The panel is the app picker now: tap toggles it, tap again closes.
             if (binding.cvExtraTool.isVisible) hideExtraTool() else showExtraTool()
         }
@@ -308,24 +339,26 @@ class SidebarMenuService() : LifecycleService() {
             }
         }
 
-        val longClickListener: (AppInfo) -> Unit = {
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { iReyamfRepository.deleteAppInfo(it) }
-
-                runOnMainThread {
-                    getSidebarApp(showLoading = false)
+        val longClickListener: (AppInfo) -> Unit = { app ->
+            if (!isHiding) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    runCatching { iReyamfRepository.deleteAppInfo(app) }
+                    runOnMainThread { getSidebarApp(showLoading = false) }
                 }
             }
         }
 
-        val clickListener: (AppInfo) -> Unit = {
-            hideMenu()
-            // The service dies together with the menu and takes its lifecycle
-            // scope with it, so the launch must not live in that scope: the
-            // coroutine was cancelled before the window call ran.
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                YAMFManagerProxy.createWindowUserspace(it)
-            }, 200)
+        val clickListener: (AppInfo) -> Unit = { app ->
+            // A second tap during the closing animation used to schedule another
+            // createWindowUserspace() and open the app twice.
+            if (!isHiding) {
+                hideMenu()
+                // The service dies together with the menu and takes its lifecycle
+                // scope with it, so the launch must not live in that scope.
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    YAMFManagerProxy.createWindowUserspace(app)
+                }, 200)
+            }
         }
 
         rvAdapter = SideBarAdapter(clickListener, arrayListOf(), longClickListener)
@@ -347,13 +380,14 @@ class SidebarMenuService() : LifecycleService() {
             }
         }
 
-        val menuLongClick: (AppInfo) -> Unit = {
+        val menuLongClick: (AppInfo) -> Unit = { app ->
+            if (isHiding) return@menuLongClick
             if (favoriteCount >= LocalDataSource.MAX_FAVORITES) {
                 Toast.makeText(this, getString(R.string.favorites_full), Toast.LENGTH_SHORT).show()
             } else {
                 lifecycleScope.launch(Dispatchers.IO) {
                     val added = runCatching {
-                        iReyamfRepository.insertAppInfo(it)
+                        iReyamfRepository.insertAppInfo(app)
                     }.getOrDefault(false)
                     runOnMainThread {
                         if (added) {
@@ -386,7 +420,13 @@ class SidebarMenuService() : LifecycleService() {
 
             override fun onTextChanged(text: CharSequence?, a: Int, b: Int, c: Int) {}
 
-            override fun afterTextChanged(text: Editable?) = applyMenuAppFilter()
+            override fun afterTextChanged(text: Editable?) {
+                menuFilterJob?.cancel()
+                menuFilterJob = lifecycleScope.launch(Dispatchers.Main) {
+                    delay(120L)
+                    applyMenuAppFilterNow()
+                }
+            }
         })
         binding.rvSideBarMenu.isVerticalScrollBarEnabled = false
 
@@ -415,16 +455,36 @@ class SidebarMenuService() : LifecycleService() {
                 (screenHeight / 2 + position) - 75.dpToPx().toInt()
             layout.layoutParams = params1
 
+            val targetHeight = calculateMenuHeightPx()
+            expandedMenuHeight = targetHeight
+            updateMenuHeightViews(targetHeight)
+
             animateResize(
                 binding.cvSideBarMenu,
                 3.dpToPx().toInt(), 126.dpToPx().toInt(),
-                barHeightPx(), 420.dpToPx().toInt(), this@SidebarMenuService
+                barHeightPx(), targetHeight, this@SidebarMenuService
             ) {
                 binding.sideBarMenu.visibility = View.VISIBLE
                 animateAlpha(binding.rvSideBarMenu, 0F, 1F)
                 getSidebarApp()
             }
         }
+    }
+
+    private fun updateMenuHeightViews(height: Int) {
+        runCatching {
+            binding.sideBarMenu.updateLayoutParams { this.height = height }
+            binding.cvExtraTool.updateLayoutParams { this.height = height }
+        }
+    }
+
+    private fun calculateMenuHeightPx(): Int {
+        val (_, screenHeight) = SidebarGeometry.fullScreenSize(this)
+        val rootHeight = binding.root.height.takeIf { it > 0 } ?: screenHeight
+        val margin = 24.dpToPx().toInt()
+        val maxHeight = (minOf(rootHeight, screenHeight) - margin).coerceAtLeast(barHeightPx())
+        val preferred = 420.dpToPx().toInt()
+        return minOf(preferred, maxHeight).coerceAtLeast(barHeightPx())
     }
 
     private fun hideMenu() {
@@ -436,41 +496,40 @@ class SidebarMenuService() : LifecycleService() {
         binding.root.elevation = 0.dpToPx()
 
         animateAlpha(binding.rvSideBarMenu, 1F, 0F)
-
+        val menuHeight = expandedMenuHeight.coerceAtLeast(barHeightPx())
+        val finish: () -> Unit = {
+            binding.sideBarMenu.visibility = View.GONE
+            binding.cvSideBarMenu.setCardBackgroundColor(colorString.toColorInt())
+            binding.cvSideBarMenu.strokeWidth = 0
+            binding.cvSideBarMenu.visibility = View.INVISIBLE
+            binding.cvSideBarMenu.visibility = View.VISIBLE
+            stopService()
+        }
         if (binding.cvExtraTool.isVisible) {
             animateAlpha(binding.cvExtraTool, 1f, 0f) {
                 animateResize(
                     binding.cvSideBarMenu,
                     126.dpToPx().toInt(), 3.dpToPx().toInt(),
-                    420.dpToPx().toInt(), barHeightPx(), this
-                ) {
-                    binding.sideBarMenu.visibility = View.GONE
-                    binding.cvSideBarMenu.setCardBackgroundColor(colorString.toColorInt())
-                    binding.cvSideBarMenu.strokeWidth = 0
-                    binding.cvSideBarMenu.visibility = View.INVISIBLE
-
-                    binding.cvSideBarMenu.visibility = View.VISIBLE
-                    stopService()
-                }
+                    menuHeight, barHeightPx(), this
+                ) { finish() }
             }
         } else {
             animateResize(
                 binding.cvSideBarMenu,
                 126.dpToPx().toInt(), 3.dpToPx().toInt(),
-                420.dpToPx().toInt(), barHeightPx(), this
-            ) {
-                binding.sideBarMenu.visibility = View.GONE
-                binding.cvSideBarMenu.setCardBackgroundColor(colorString.toColorInt())
-                binding.cvSideBarMenu.strokeWidth = 0
-                binding.cvSideBarMenu.visibility = View.INVISIBLE
-
-                binding.cvSideBarMenu.visibility = View.VISIBLE
-                stopService()
-            }
+                menuHeight, barHeightPx(), this
+            ) { finish() }
         }
+        // ViewPropertyAnimator cancels withEndAction when another animation
+        // touches the same view (e.g. tapping the picker dots during close).
+        // Keep a timer so the full-screen overlay can never stay stuck.
+        binding.root.postDelayed({
+            if (isHiding) runCatching { stopService() }
+        }, 900L)
     }
 
     private fun showExtraTool() {
+        if (isHiding) return
         // The search box needs keyboard input, so the overlay has to accept
         // focus while the picker is open.
         setWindowFocusable(true)
@@ -480,6 +539,7 @@ class SidebarMenuService() : LifecycleService() {
     }
 
     private fun hideExtraTool() {
+        if (isHiding) return
         setWindowFocusable(false)
         animateAlpha(binding.cvExtraTool, 1f, 0f)
     }
@@ -495,6 +555,12 @@ class SidebarMenuService() : LifecycleService() {
         }
     }
 
+    private fun menuLabelKey(app: AppInfo): String =
+        "${app.userId}:${app.activityInfo.packageName}/${app.activityInfo.name}"
+
+    private fun menuLabelFor(app: AppInfo): String =
+        menuLabels[menuLabelKey(app)] ?: app.activityInfo.packageName.lowercase(Locale.ROOT)
+
     private fun loadMenuApps() {
         val received = mutableListOf<AppInfo>()
         YAMFManagerProxy.getAppListAsync(object : IAppListCallback.Stub() {
@@ -503,30 +569,41 @@ class SidebarMenuService() : LifecycleService() {
             }
 
             override fun onAppListFinished() {
-                runMain {
+                val snapshot = synchronized(received) { received.toList() }
+                // lifecycleScope is cancelled with the service; never touch views
+                // from a GlobalScope coroutine after onDestroy.
+                lifecycleScope.launch(Dispatchers.Main) {
+                    if (isDestroyedService) return@launch
+                    val labels = withContext(Dispatchers.IO) {
+                        val pm = packageManager
+                        val out = HashMap<String, String>(snapshot.size * 2)
+                        snapshot.forEach { app ->
+                            out[menuLabelKey(app)] = runCatching {
+                                app.activityInfo.loadLabel(pm).toString()
+                                    .lowercase(Locale.ROOT)
+                            }.getOrDefault("")
+                        }
+                        out
+                    }
                     synchronized(menuApps) {
                         menuApps.clear()
-                        menuApps.addAll(received)
+                        menuApps.addAll(snapshot)
                     }
-                    applyMenuAppFilter()
+                    menuLabels.clear()
+                    menuLabels.putAll(labels)
+                    applyMenuAppFilterNow()
                 }
             }
         })
     }
 
-    private fun applyMenuAppFilter() {
-        val query = binding.etMenuSearch.text.toString().trim().lowercase()
-        val pm = packageManager
+    private fun applyMenuAppFilterNow() {
+        if (isDestroyedService || !this::binding.isInitialized) return
+        val query = binding.etMenuSearch.text.toString().trim().lowercase(Locale.ROOT)
         val apps = synchronized(menuApps) { menuApps.toList() }
         val filtered = (if (query.isEmpty()) apps else apps.filter { app ->
-            runCatching {
-                app.activityInfo.loadLabel(pm).toString().lowercase().contains(query)
-            }.getOrDefault(false)
-        }).sortedBy { app ->
-            runCatching {
-                app.activityInfo.loadLabel(pm).toString().lowercase(Locale.ROOT)
-            }.getOrDefault("")
-        }
+            menuLabelFor(app).contains(query)
+        }).sortedBy { app -> menuLabelFor(app) }
         menuAppAdapter?.setData(filtered)
         menuAppAdapter?.notifyDataSetChanged()
     }
@@ -559,13 +636,33 @@ class SidebarMenuService() : LifecycleService() {
      * Puts the card back on its edge and at the stored height. The side comes
      * from the config, never from an arbitrary horizontal offset.
      */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!this::binding.isInitialized) return
+        orientation = if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) 1 else 0
+        binding.root.post {
+            if (!isDestroyedService && this::binding.isInitialized && isShown) {
+                val height = calculateMenuHeightPx()
+                expandedMenuHeight = height
+                updateMenuHeightViews(height)
+                runCatching {
+                    if (!isHiding) {
+                        binding.cvSideBarMenu.updateLayoutParams { this.height = height }
+                    }
+                    applyStoredPosition()
+                }
+            }
+        }
+    }
+
     private fun applyStoredPosition(rightSide: Boolean = sideOnRight) {
         val landscape = isLandscape()
-        val (screenWidth, screenHeight) = SidebarGeometry.fullScreenSize(this)
+        val (screenWidth, fullScreenHeight) = SidebarGeometry.fullScreenSize(this)
+        val rootHeight = binding.root.height.takeIf { it > 0 } ?: fullScreenHeight
         val card = binding.llSidebarMenu
 
         val maxX = (screenWidth - card.width).coerceAtLeast(0)
-        val maxY = (screenHeight - card.height).coerceAtLeast(0)
+        val maxY = (rootHeight - card.height).coerceAtLeast(0)
 
         val targetX = if (rightSide) maxX else 0
         val targetY = configY(landscape).coerceIn(0, maxY)
@@ -606,7 +703,6 @@ class SidebarMenuService() : LifecycleService() {
     private fun handleSidebarDrag() {
         val handle = binding.dragHandle
         val card = binding.llSidebarMenu
-        val (screenWidth, screenHeight) = SidebarGeometry.fullScreenSize(this)
 
         var downX = 0f
         var downY = 0f
@@ -629,9 +725,14 @@ class SidebarMenuService() : LifecycleService() {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val maxY = (screenHeight - card.height - card.top).toFloat()
-                    card.translationY =
-                        (startY + (event.rawY - downY)).coerceIn(-card.top.toFloat(), maxY)
+                    val (screenWidth, fullScreenHeight) = SidebarGeometry.fullScreenSize(this@SidebarMenuService)
+                    val rootHeight = binding.root.height.takeIf { it > 0 } ?: fullScreenHeight
+                    val minY = -card.top.toFloat()
+                    // Defensive clamp even if a rotation/short screen makes the
+                    // card taller than the available root height (maxY < minY
+                    // used to throw IllegalArgumentException in coerceIn).
+                    val maxY = (rootHeight - card.height - card.top).toFloat().coerceAtLeast(minY)
+                    card.translationY = (startY + (event.rawY - downY)).coerceIn(minY, maxY)
 
                     // Use where the finger wants the card, not the snapped
                     // translation, otherwise the centre never crosses the middle.
@@ -644,9 +745,14 @@ class SidebarMenuService() : LifecycleService() {
                         onRight = side
                         sideOnRight = side
                         // Re-apply the whole layout for the new side: the mirror,
-                        // the extra tool card and the snap must move together, or
-                        // an open menu ends up straddling the middle.
+                        // the extra tool card and the snap must move together.
                         applyStoredPosition(onRight)
+                        // Rebase the drag origin; otherwise the next MOVE still
+                        // compares against the old side/startX and oscillates.
+                        startX = card.translationX
+                        startY = card.translationY
+                        downX = event.rawX
+                        downY = event.rawY
                     }
                     true
                 }
@@ -690,6 +796,8 @@ class SidebarMenuService() : LifecycleService() {
     }
 
     private fun stopService() {
+        if (serviceStopped) return
+        serviceStopped = true
         // Add the bar back first, then remove the menu window: there is never a
         // gap with zero overlay windows.
         restoreBar()

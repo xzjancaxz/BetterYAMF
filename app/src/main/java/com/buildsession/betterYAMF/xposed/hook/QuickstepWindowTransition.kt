@@ -347,7 +347,18 @@ internal class QuickstepWindowTransition(private val onCommit: (Int) -> Unit) {
         return null
     }
 
-    fun abort() { session?.let(::restoreSystemGesture) }
+    fun abort() {
+        val s = session ?: return
+        // Once Quickstep has created a RecentsAnimationController, merely
+        // releasing our session left the controller unfinished (input stuck and
+        // no commit/cleanup). Complete it towards Home instead: this cancels a
+        // not-yet-committed gesture safely and cleans handler/Launcher UI.
+        if (s.controller != null) {
+            finish(s, false)
+        } else {
+            restoreSystemGesture(s)
+        }
+    }
 
     private fun scheduleApply(s: Session) {
         if (session !== s || s.framePending) return

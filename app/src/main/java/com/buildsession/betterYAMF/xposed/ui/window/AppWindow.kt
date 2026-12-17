@@ -298,6 +298,7 @@ class AppWindow(
     private var smoothInsetReady = false
     private var raiseScheduled = false
     private var raiseInProgress = false
+    @Volatile private var captureInFlight = false
     /** True while collapse/mini/expand animations are resizing the card. */
     private var isWindowTransitioning = false
     private var leftGestureWindowAdded = false
@@ -314,13 +315,19 @@ class AppWindow(
      * old implicit broadcast could not target a non-exported receiver safely.
      */
     fun resetWindowSizeAndPosition() {
-        if (isDestroyed || !binding.root.isAttachedToWindow) return
+        // Pinned windows are locked in place and collapsed/mini windows are
+        // restored by their own expand path; resetting their layout here broke
+        // the pin lock or left a mini window in an inconsistent state.
+        if (isDestroyed || isPinned || isCollapsed || isMini || !binding.root.isAttachedToWindow) return
         val lp = binding.root.layoutParams as? WindowManager.LayoutParams ?: return
-        val dm = context.resources.displayMetrics
-        val width = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 200F, dm).toInt()
-        val height = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 300F, dm).toInt()
-        lp.x = (dm.widthPixels - width) / 2
-        lp.y = (dm.heightPixels - height) / 2
+        val (insetX, insetY) = frameInset()
+        val dm = getRealScreenMetrics()
+        val width = 200.dpToPx().toInt()
+        val height = 300.dpToPx().toInt()
+        // lp.x/y are window coordinates relative to the frame origin; raw
+        // screen center must be offset by the display inset.
+        lp.x = ((dm.widthPixels - width) / 2 - insetX).coerceAtLeast(0)
+        lp.y = ((dm.heightPixels - height) / 2 - insetY).coerceAtLeast(0)
         runCatching { Instances.windowManager.updateViewLayout(binding.root, lp) }
         binding.vSizePreviewer.updateLayoutParams {
             this.width = width
@@ -704,25 +711,34 @@ class AppWindow(
         binding.ibFullscreen.setOnClickListener {
             animateAlpha(binding.clSuperLayout, 1f, 0f)
             // The task is being sent to the main display; closing the card must
-            // not remove it.
-            preserveHostedTaskOnDestroy = true
+            // not remove it. Set the flag only after the task was resolved and
+            // moved, otherwise a missing root task left it stuck and closing
+            // later never removed the hosted task.
             if (windowConfig.windowMode == 1) {
+                preserveHostedTaskOnDestroy = true
                 YAMFManager.smoothToFullscreen(currentTaskId)
                 binding.ibClose.callOnClick()
             } else {
-                getTopRootTask()?.runCatching {
-                    Instances.activityTaskManager.moveRootTaskToDisplay(taskId, 0)
-                }?.onFailure { t ->
+                val topRootTask = getTopRootTask()
+                if (topRootTask != null) {
+                    runCatching {
+                        Instances.activityTaskManager.moveRootTaskToDisplay(taskId, 0)
+                    }.onSuccess {
+                        preserveHostedTaskOnDestroy = true
+                        binding.ibClose.callOnClick()
+                    }.onFailure { t ->
+                        preserveHostedTaskOnDestroy = false
+                        if (t is Error) throw t
+                        TipUtil.showToast("${t.message}")
+                    }
+                } else {
                     preserveHostedTaskOnDestroy = false
-                    if (t is Error) throw t
-                    TipUtil.showToast("${t.message}")
-                }?.onSuccess {
-                    binding.ibClose.callOnClick()
                 }
             }
         }
 
         binding.ibMinimize.setOnClickListener {
+            if (isWindowTransitioning) return@setOnClickListener
             isSuperShown = false
             binding.apply {
                 animateAlpha(binding.clSuperLayout, 1f, 0f)
@@ -737,10 +753,7 @@ class AppWindow(
                 val tasks = Instances.activityManager.getRunningTasks(20)
                 val homeTask = tasks.firstOrNull { t ->
                     val pkg = t.baseActivity?.packageName ?: t.topActivity?.packageName ?: ""
-                    pkg == "com.android.launcher3" ||
-                        pkg == "com.google.android.apps.nexuslauncher" ||
-                        (pkg.contains("launcher", ignoreCase = true) &&
-                         !pkg.contains("service", ignoreCase = true))
+                    YAMFManager.isLauncherPackage(pkg)
                 }
                 if (homeTask != null) {
                     Instances.activityManager.moveTaskToFront(homeTask.taskId, 0)
@@ -754,6 +767,7 @@ class AppWindow(
         }
 
         binding.ibCollapse.setOnClickListener {
+            if (isWindowTransitioning) return@setOnClickListener
             isSuperShown = false
             binding.apply {
                 animateAlpha(binding.clSuperLayout, 1f, 0f)
@@ -1291,6 +1305,12 @@ class AppWindow(
     private fun raiseWindowToFront() {
         if (isDestroyed || raiseInProgress) return
         if (!binding.root.isAttachedToWindow) return
+        if (captureInFlight) {
+            // Re-adding the root destroys/recreates the SurfaceView while
+            // PixelCopy is reading it; finish the capture first.
+            binding.root.postDelayed({ if (!isDestroyed) scheduleRaiseWindow() }, 120L)
+            return
+        }
         val currentParams = binding.root.layoutParams as? WindowManager.LayoutParams ?: return
         raiseInProgress = true
         try {
@@ -2061,9 +2081,13 @@ class AppWindow(
 
     private fun finishMoveGesture(event: MotionEvent) {
         if (event.action != MotionEvent.ACTION_UP && event.action != MotionEvent.ACTION_CANCEL) return
-
-        xFlingAnimation?.cancel()
-        yFlingAnimation?.cancel()
+        // GestureDetector has already started a fling from this ACTION_UP when
+        // appropriate; cancelling unconditionally killed the inertia in the
+        // same event. Only a cancelled gesture stops an in-flight fling.
+        if (event.action == MotionEvent.ACTION_CANCEL) {
+            xFlingAnimation?.cancel()
+            yFlingAnimation?.cancel()
+        }
         keepInScreen()
     }
 
@@ -2232,6 +2256,7 @@ class AppWindow(
 
     // minimizes the floating window a bar-less only-content floating window
     private fun changeMini(targetCorner: Int? = null) {
+        if (isDestroyed || isWindowTransitioning) return
         xFlingAnimation?.cancel()
         yFlingAnimation?.cancel()
         cancelVirtualDisplayTouch()
@@ -2336,6 +2361,7 @@ class AppWindow(
     }
 
     private fun changeCollapsed() {
+        if (isDestroyed || isWindowTransitioning) return
         cancelVirtualDisplayTouch()
         cancelResizeCommit()
         isWindowTransitioning = true
@@ -2552,7 +2578,8 @@ class AppWindow(
                 if (isPinned) return false
                 val minWidth = 180.dpToPx().toInt()
                 val minHeight = 220.dpToPx().toInt()
-                val metrics = context.resources.displayMetrics
+                val metrics = getRealScreenMetrics()
+                val (insetX, insetY) = frameInset()
 
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
@@ -2662,15 +2689,16 @@ class AppWindow(
                     MotionEvent.ACTION_MOVE -> {
                         offsetX = event.rawX - beginX
                         offsetY = event.rawY - beginY
-                        val metrics = context.resources.displayMetrics
+                        val metrics = getRealScreenMetrics()
+                        val (insetX, insetY) = frameInset()
                         val minWidth = 180.dpToPx().toInt()
                         val minHeight = 220.dpToPx().toInt()
-                        val maxWidth = (metrics.widthPixels - params.x.coerceAtLeast(0))
+                        val maxWidth = (metrics.widthPixels - insetX - params.x.coerceAtLeast(0))
                             .coerceAtLeast(minWidth)
-                        val maxHeight = (metrics.heightPixels - params.y.coerceAtLeast(0))
+                        val maxHeight = (metrics.heightPixels - insetY - params.y.coerceAtLeast(0))
                             .coerceAtLeast(minHeight)
-                        val width = (beginWidth + offsetX.toInt()).coerceIn(minWidth, maxWidth)
-                        val height = (beginHeight + offsetY.toInt()).coerceIn(minHeight, maxHeight)
+                        val width = (beginWidth + offsetX.toInt()).coerceIn(minWidth, maxWidth.coerceAtLeast(minWidth))
+                        val height = (beginHeight + offsetY.toInt()).coerceIn(minHeight, maxHeight.coerceAtLeast(minHeight))
 
                         placePreviewAtContent(width, height, 0f)
                         scheduleResizeCommit(250) {
@@ -2929,41 +2957,65 @@ class AppWindow(
 
     private fun captureHostedWindow() {
         if (isDestroyed || isPinned || !::binding.isInitialized) return
+        if (captureInFlight) {
+            showCaptureToast("Captura en curso")
+            return
+        }
+        captureInFlight = true
         val captureUserId = runCatching {
             findHostedTask()?.let { task ->
                 XposedHelpers.getIntField(task, "userId")
             }
         }.getOrNull() ?: startCmd?.userId ?: 0
-        when (val view = surfaceView) {
-            is SurfaceView -> {
-                val width = view.width
-                val height = view.height
-                if (width <= 0 || height <= 0) return
-                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                val handler = Handler(Looper.getMainLooper())
-                runCatching {
-                    PixelCopy.request(view, bitmap, { result ->
-                        if (result == PixelCopy.SUCCESS) {
-                            offloadSaveCapturedBitmap(bitmap, captureUserId)
-                        } else {
-                            bitmap.recycle()
-                            showCaptureToast("No se pudo capturar la ventana")
-                        }
-                    }, handler)
-                }.onFailure { error ->
-                    bitmap.recycle()
-                    Log.e(TAG, "PixelCopy request failed", error)
-                    showCaptureToast("No se pudo capturar la ventana")
+        try {
+            when (val view = surfaceView) {
+                is SurfaceView -> {
+                    val width = view.width
+                    val height = view.height
+                    if (width <= 0 || height <= 0) {
+                        captureInFlight = false
+                        return
+                    }
+                    val bitmap = runCatching {
+                        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    }.getOrNull()
+                    if (bitmap == null) {
+                        captureInFlight = false
+                        showCaptureToast("No se pudo capturar la ventana")
+                        return
+                    }
+                    val handler = Handler(Looper.getMainLooper())
+                    runCatching {
+                        PixelCopy.request(view, bitmap, { result ->
+                            captureInFlight = false
+                            if (result == PixelCopy.SUCCESS) {
+                                offloadSaveCapturedBitmap(bitmap, captureUserId)
+                            } else {
+                                bitmap.recycle()
+                                showCaptureToast("No se pudo capturar la ventana")
+                            }
+                        }, handler)
+                    }.onFailure { error ->
+                        captureInFlight = false
+                        bitmap.recycle()
+                        Log.e(TAG, "PixelCopy request failed", error)
+                        showCaptureToast("No se pudo capturar la ventana")
+                    }
                 }
-            }
-            is TextureView -> {
-                val bitmap = runCatching { view.bitmap }.getOrNull()
-                if (bitmap != null) {
-                    offloadSaveCapturedBitmap(bitmap, captureUserId)
-                } else {
-                    showCaptureToast("No se pudo capturar la ventana")
+                is TextureView -> {
+                    val bitmap = runCatching { view.bitmap }.getOrNull()
+                    captureInFlight = false
+                    if (bitmap != null) {
+                        offloadSaveCapturedBitmap(bitmap, captureUserId)
+                    } else {
+                        showCaptureToast("No se pudo capturar la ventana")
+                    }
                 }
+                else -> captureInFlight = false
             }
+        } catch (t: Throwable) {
+            captureInFlight = false
+            throw t
         }
     }
 
@@ -3067,8 +3119,12 @@ class AppWindow(
             if (!sc.isValid) return@runCatching
             val tx = Class.forName("android.view.SurfaceControl\$Transaction")
                 .getDeclaredConstructor().newInstance()
-            XposedHelpers.callMethod(tx, "setTrustedOverlay", sc, true)
-            XposedHelpers.callMethod(tx, "apply")
+            try {
+                XposedHelpers.callMethod(tx, "setTrustedOverlay", sc, true)
+                XposedHelpers.callMethod(tx, "apply")
+            } finally {
+                runCatching { XposedHelpers.callMethod(tx, "close") }
+            }
         }.onFailure { Log.w(TAG, "Unable to mark SurfaceView as trusted overlay", it) }
     }
 

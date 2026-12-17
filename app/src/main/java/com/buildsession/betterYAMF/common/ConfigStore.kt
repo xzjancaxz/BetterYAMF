@@ -1,24 +1,20 @@
 package com.buildsession.betterYAMF.common
 
 import android.content.Context
+import android.os.Build
 import com.buildsession.betterYAMF.common.model.Config
+import com.buildsession.betterYAMF.common.model.ConfigValidator
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
 import com.buildsession.betterYAMF.manager.utils.AppContext
 
 /**
  * Single way of changing a setting.
  *
- * Screens used to keep a copy of the config parsed when they were created and
- * wrote the whole object back on every change. A screen that had been open for
- * a while could therefore undo whatever was changed somewhere else, which is
- * why the sidebar jumped back to its previous width after toggling it off and
- * on. Reading the live config first and writing only the change avoids that.
- *
- * The last valid live config is also cached locally: an overlay/service can be
- * created a few milliseconds before the module binder is linked, and parsing
- * the proxy's "{}" placeholder as a default Config made the bar jump to the
- * default position. The cache only bridges that gap; the module remains the
- * source of truth whenever it is reachable.
+ * Reads the live config from the module, normalizes it with ConfigValidator,
+ * and caches the last successfully applied copy so a cold-started overlay can
+ * use it before the module binder is linked. Writes are cached only when the
+ * module actually accepted them; an unavailable binder never leaves a stale
+ * cached value that silently reverts later.
  */
 object ConfigStore {
     private const val PREFS_NAME = "yamf_config_cache"
@@ -32,28 +28,49 @@ object ConfigStore {
         runCatching { prefs()?.edit()?.putString(KEY_JSON, json)?.apply() }
     }
 
+    private fun normalize(config: Config): Config {
+        val densityDpi = runCatching {
+            AppContext.context.resources.displayMetrics.densityDpi
+        }.getOrDefault(0)
+        return runCatching {
+            ConfigValidator.normalize(config, densityDpi, Build.VERSION.SDK_INT)
+        }.getOrDefault(config)
+    }
+
+    private fun parse(json: String?): Config? {
+        if (json.isNullOrBlank() || json == "{}") return null
+        return runCatching { gson.fromJson(json, Config::class.java) }
+            .getOrNull()?.let { normalize(it) }
+    }
+
     fun read(): Config {
-        val remote = YAMFManagerProxy.configJson
-        if (!remote.isNullOrBlank() && remote != "{}") {
-            runCatching { gson.fromJson(remote, Config::class.java) }.getOrNull()?.let { cfg ->
-                cache(remote)
-                return cfg
-            }
+        val remote = runCatching { YAMFManagerProxy.configJson }.getOrNull()
+        parse(remote)?.let { config ->
+            cache(gson.toJson(config))
+            return config
         }
         val cached = runCatching { prefs()?.getString(KEY_JSON, null) }.getOrNull()
-        if (!cached.isNullOrBlank()) {
-            runCatching { gson.fromJson(cached, Config::class.java) }.getOrNull()?.let { cfg ->
-                return cfg
-            }
-        }
-        return Config()
+        return parse(cached) ?: normalize(Config())
+    }
+
+    /** Last successfully applied config, used by boot/restore before the binder is ready. */
+    fun readCached(): Config? {
+        val cached = runCatching { prefs()?.getString(KEY_JSON, null) }.getOrNull()
+        return parse(cached)
+    }
+
+    /** Replaces the whole config (used by Reset). Returns whether it was accepted. */
+    fun set(config: Config): Boolean {
+        val normalized = normalize(config)
+        val json = gson.toJson(normalized)
+        val applied = YAMFManagerProxy.isLinked && YAMFManagerProxy.updateConfigSafe(json)
+        if (applied) cache(json)
+        return applied
     }
 
     fun update(block: (Config) -> Unit) {
         val current = read()
         block(current)
-        val json = gson.toJson(current)
-        YAMFManagerProxy.updateConfig(json)
-        cache(json)
+        set(current)
     }
 }

@@ -33,7 +33,7 @@ Sidebar recovery, favorites capacity and chrome-only rounded corners.
 
 ### Favorites
 - Raised the favorite limit from 10 to **20** across the transactional Room
-  limit, picker checks, English/Spanish full-favorites strings and the sidebar
+  limit, picker checks, full-favorites strings (default English resources plus partial Chinese) and the sidebar
   grid (now scrollable inside the menu card).
 
 ### Window corners
@@ -104,7 +104,7 @@ Security, reliability and maintainability audit follow-up.
   concurrency and prune all stale assets. No build log is published.
 - README corrected (System Framework + launcher scope, no accessibility
   service, local-only storage, controls, license/third-party notice); missing
-  Chinese translations completed.
+  Chinese translations expanded for the new picker and favorites settings (a few legacy strings remain English).
 
 
 ## 1.5.3

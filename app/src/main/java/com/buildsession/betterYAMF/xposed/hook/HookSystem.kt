@@ -33,6 +33,29 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
         // missing on a given ROM, log the first failure only instead of flooding
         // the Xposed log on each requestFocus().
         private var requestFocusErrorLogged = false
+        // Set by WindowManagerService.setHideOverlayWindows for the duration of
+        // that call: true only when the app asking to hide overlays lives on a
+        // YAMF-managed virtual display. Prevents exempting YAMF overlays from
+        // main-display apps while keeping the sidebar visible over hosted apps.
+        private val overlayHideFromManagedDisplay = ThreadLocal<Boolean?>()
+        @Volatile
+        private var wmsHideOverlayHookInstalled = false
+
+        private fun windowDisplayId(windowState: Any): Int {
+            runCatching {
+                val dc = XposedHelpers.getObjectField(windowState, "mDisplayContent")
+                XposedHelpers.getIntField(dc, "mDisplayId")
+            }.onSuccess { return it }
+            runCatching {
+                XposedHelpers.callMethod(windowState, "getDisplayId") as? Int
+            }.onSuccess { if (it != null) return it }
+            return -1
+        }
+
+        private fun ownAppUid(): Int = runCatching {
+            Instances.systemContext.packageManager
+                .getPackageInfo(BuildConfig.APPLICATION_ID, 0).applicationInfo?.uid ?: -1
+        }.getOrDefault(-1)
     }
 
     override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
@@ -205,11 +228,60 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
         }
 
         runCatching {
+            // Identify who asked to hide overlays. Hook the public WMS entry
+            // point so we can scope the exemption to hosted apps on managed
+            // virtual displays instead of exempting YAMF overlays globally.
+            runCatching {
+                val wmsClass = XposedHelpers.findClass(
+                    "com.android.server.wm.WindowManagerService",
+                    lpparam.classLoader
+                )
+                val hooks = XposedBridge.hookAllMethods(
+                    wmsClass,
+                    "setHideOverlayWindows",
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            runCatching {
+                                val hide = param.args.getOrNull(1) as? Boolean ?: false
+                                if (!hide) {
+                                    overlayHideFromManagedDisplay.set(false)
+                                    return@runCatching
+                                }
+                                val token = param.args.getOrNull(0)
+                                val map = XposedHelpers.getObjectField(
+                                    param.thisObject, "mWindowMap"
+                                ) as? Map<*, *>
+                                val requestWindow = token?.let { map?.get(it) }
+                                val displayId = requestWindow?.let { windowDisplayId(it) } ?: -1
+                                overlayHideFromManagedDisplay.set(
+                                    displayId > 0 && YAMFManager.isManagedDisplay(displayId)
+                                )
+                            }.onFailure {
+                                overlayHideFromManagedDisplay.set(false)
+                                log(TAG, "setHideOverlayWindows hook failed", it)
+                            }
+                        }
+
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            overlayHideFromManagedDisplay.remove()
+                        }
+                    }
+                )
+                wmsHideOverlayHookInstalled = hooks.isNotEmpty()
+                if (!wmsHideOverlayHookInstalled) {
+                    log(TAG, "WMS.setHideOverlayWindows not found; overlay scope fallback")
+                }
+            }.onFailure {
+                wmsHideOverlayHookInstalled = false
+                log(TAG, "Unable to hook WindowManagerService.setHideOverlayWindows", it)
+            }
+
             // Apps like Settings set HIDE_NON_SYSTEM_OVERLAY_WINDOWS, which makes
             // WMS hide every third-party overlay globally, including the YAMF
-            // sidebar, while that app is visible (even on a virtual display).
-            // Keep the app's flag active so third-party overlays stay protected,
-            // and exempt only YAMF's own app overlay windows from being hidden.
+            // sidebar. Keep the app's flag active for third-party overlays and
+            // exempt only YAMF's own overlay windows, only when the hide request
+            // came from an app hosted on a managed virtual display. Main-display
+            // apps therefore keep the anti-overlay protection they requested.
             val windowStateClass = XposedHelpers.findClass(
                 "com.android.server.wm.WindowState",
                 lpparam.classLoader
@@ -222,14 +294,32 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
                         runCatching {
                             if (param.args.getOrNull(0) != true) return@runCatching
                             val windowState = param.thisObject ?: return@runCatching
-                            val owningPackage = XposedHelpers.callMethod(
-                                windowState, "getOwningPackage"
-                            ) as? String
-                            if (owningPackage == BuildConfig.APPLICATION_ID) {
-                                // Do not hide the sidebar/menu/app-list overlays
-                                // owned by BetterYAMF itself.
-                                param.args[0] = false
+                            val attrs = runCatching {
+                                XposedHelpers.getObjectField(windowState, "mAttrs")
+                            }.getOrNull()
+                            val owningPackage = runCatching {
+                                XposedHelpers.callMethod(windowState, "getOwningPackage") as? String
+                            }.getOrNull() ?: attrs?.let {
+                                runCatching {
+                                    XposedHelpers.getObjectField(it, "packageName") as? String
+                                }.getOrNull()
                             }
+                            val owningUid = runCatching {
+                                XposedHelpers.callMethod(windowState, "getOwningUid") as? Int
+                            }.getOrNull() ?: attrs?.let {
+                                runCatching { XposedHelpers.getIntField(it, "uid") }.getOrNull()
+                            }
+                            val ownUid = ownAppUid()
+                            val isOwn = if (ownUid > 0 && owningUid != null) {
+                                owningUid == ownUid
+                            } else {
+                                owningPackage == BuildConfig.APPLICATION_ID
+                            }
+                            if (!isOwn) return@runCatching
+                            val scope = overlayHideFromManagedDisplay.get()
+                            val allowed = scope == true ||
+                                (scope == null && !wmsHideOverlayHookInstalled)
+                            if (allowed) param.args[0] = false
                         }.onFailure {
                             log(TAG, "setForceHideNonSystemOverlayWindowIfNeeded hook failed", it)
                         }

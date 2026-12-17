@@ -51,10 +51,10 @@ class ConfigValidatorTest {
         assertEquals(1, result.config.windowMode)
         assertEquals(1, result.config.surfaceView)
         assertEquals(3, result.config.dropCorner)
-        assertEquals(100, result.config.gestureUpPercent)
-        assertEquals(1, result.config.gestureSidePercent)
+        assertEquals(50, result.config.gestureUpPercent)
+        assertEquals(10, result.config.gestureSidePercent)
         assertEquals(50, result.config.windowRoundedCorner)
-        assertEquals(32, result.config.sidebarWidth)
+        assertEquals(16, result.config.sidebarWidth)
         assertEquals(40, result.config.sidebarBarHeight)
         assertEquals(100, result.config.sidebarTransparency)
         assertEquals(0, result.config.sidebarOpenMode)
@@ -62,6 +62,14 @@ class ConfigValidatorTest {
         assertEquals(100, result.config.defaultWindowHeight)
         assertEquals(300f, result.config.animationSpeed)
         assertTrue(result.needsWrite)
+    }
+
+    @Test
+    fun reduceDpiCannotGoNegativeAtLowDensity() {
+        val low = ConfigValidator.normalize(Config(reduceDPI = 500), 60, 34)
+        assertEquals(0, low.reduceDPI)
+        val normal = ConfigValidator.normalize(Config(reduceDPI = 999), 400, 34)
+        assertEquals(328, normal.reduceDPI)
     }
 
     @Test

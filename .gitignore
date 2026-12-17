@@ -24,3 +24,10 @@ app/release/
 *.apk
 *.dm
 output-metadata.json
+
+# Signing material, bundles and local logs must never be committed
+*.aab
+*.jks
+*.keystore
+*.log
+build.log

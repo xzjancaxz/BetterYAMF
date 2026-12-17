@@ -25,7 +25,6 @@ import com.buildsession.betterYAMF.BuildConfig
 import com.buildsession.betterYAMF.R
 import com.buildsession.betterYAMF.common.getAttr
 import com.buildsession.betterYAMF.common.ConfigStore
-import com.buildsession.betterYAMF.common.pushLauncherConfig
 import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.common.model.Config
 import com.buildsession.betterYAMF.common.runMain
@@ -280,9 +279,6 @@ class MainActivity : AppCompatActivity() {
             .putExtra(SidebarService.EXTRA_OPEN_MODE, live.sidebarOpenMode)
         runCatching { startService(intent) }
     }
-
-    /** Pushes the current settings straight to the launcher process. */
-    private fun notifyLauncher() = pushLauncherConfig()
 
     private fun launchSidebar(action: String) {
         startService(Intent(this, SidebarService::class.java))

@@ -42,11 +42,16 @@ jobs:
             echo "::error::Tag version $VERSION does not match app/build.gradle.kts baseVersionName $GRADLE_VERSION"
             exit 1
           fi
-          if ! grep -q "^## ${VERSION}$" CHANGELOG.md; then
-            echo "::error::CHANGELOG.md has no '## $VERSION' section"
+          if ! grep -Fxq "## ${VERSION}" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no exact '## $VERSION' section"
             exit 1
           fi
-          echo "Validated release $TAG against Gradle version $GRADLE_VERSION"
+          GRADLE_CODE="$(grep -oE 'baseVersionCode[[:space:]]*=[[:space:]]*[0-9]+|versionCode[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle.kts | head -1 | grep -oE '[0-9]+')"
+          if ! printf '%s' "$GRADLE_CODE" | grep -Eq '^[1-9][0-9]*$'; then
+            echo "::error::app/build.gradle.kts has no valid positive versionCode"
+            exit 1
+          fi
+          echo "Validated release $TAG against Gradle version $GRADLE_VERSION (versionCode $GRADLE_CODE)"
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -97,7 +102,7 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease testDebugUnitTest lintDebug --stacktrace
+        run: ./gradlew assembleRelease testDebugUnitTest lintRelease --stacktrace
 
       - name: Prepare APK
         env:
@@ -135,6 +140,14 @@ jobs:
               --ks-key-alias androiddebugkey --out "$OUT" "$RUNNER_TEMP/aligned.apk"
           fi
           "$BT/apksigner" verify --print-certs "$OUT" | head -5
+          if [ "$KEYSTORE_AVAILABLE" = "true" ]; then
+            EXPECTED_SHA256="c8f48dcdbb24bebecbca56e2b1a0afd533e31a8740f333805e409a485928eaf8"
+            ACTUAL_SHA256="$("$BT/apksigner" verify --print-certs "$OUT" | awk -F': ' '/SHA-256 digest/ {print $2; exit}' | tr 'A-F' 'a-f')"
+            if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+              echo "::error::Release APK certificate SHA-256 $ACTUAL_SHA256 does not match configured BetterYAMF release certificate"
+              exit 1
+            fi
+          fi
           echo "APK_NAME=$(basename "$OUT")" >> "$GITHUB_ENV"
 
       - name: Upload workflow artifact

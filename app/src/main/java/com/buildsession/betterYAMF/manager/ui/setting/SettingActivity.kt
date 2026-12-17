@@ -16,7 +16,6 @@ import com.google.android.material.slider.Slider
 import com.buildsession.betterYAMF.R
 import com.buildsession.betterYAMF.common.ConfigStore
 import com.buildsession.betterYAMF.common.GestureTuning
-import com.buildsession.betterYAMF.common.pushLauncherConfig
 import com.buildsession.betterYAMF.common.gson
 import com.buildsession.betterYAMF.databinding.ActivitySettingBinding
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
@@ -83,9 +82,8 @@ class SettingActivity : AppCompatActivity() {
                         GestureTuning.upPercent = null
                         GestureTuning.sidePercent = null
                         config = defaults
-                        YAMFManagerProxy.updateConfig(gson.toJson(defaults))
+                        ConfigStore.set(defaults)
                         applyConfigToViews()
-                        pushLauncherConfig()
                         notifySidebarLive()
                     }
                     .show()
@@ -178,7 +176,6 @@ class SettingActivity : AppCompatActivity() {
                     tvGestureUpValue.text = "$value%"
                     GestureTuning.upPercent = null
                     ConfigStore.update { it.gestureUpPercent = value }
-                    pushLauncherConfig()
                 }
             })
 
@@ -194,7 +191,6 @@ class SettingActivity : AppCompatActivity() {
                     tvGestureSideValue.text = "$value%"
                     GestureTuning.sidePercent = null
                     ConfigStore.update { it.gestureSidePercent = value }
-                    pushLauncherConfig()
                 }
             })
 
@@ -251,7 +247,6 @@ class SettingActivity : AppCompatActivity() {
                                 btnPositionCorners.text = label
                                 config.dropCorner = index
                                 ConfigStore.update { it.dropCorner = index }
-                                pushLauncherConfig()
                                 true
                             }
                         }
@@ -320,25 +315,21 @@ class SettingActivity : AppCompatActivity() {
                     if (isApplyingConfig) return@setOnCheckedChangeListener
                     config.hookLauncher.hookRecents = checked
                     ConfigStore.update { it.hookLauncher.hookRecents = checked }
-                    pushLauncherConfig()
                 }
                 sHookLauncherHookTaskbar.setOnCheckedChangeListener { _, checked ->
                     if (isApplyingConfig) return@setOnCheckedChangeListener
                     config.hookLauncher.hookTaskbar = checked
                     ConfigStore.update { it.hookLauncher.hookTaskbar = checked }
-                    pushLauncherConfig()
                 }
                 sHookLauncherHookPopup.setOnCheckedChangeListener { _, checked ->
                     if (isApplyingConfig) return@setOnCheckedChangeListener
                     config.hookLauncher.hookPopup = checked
                     ConfigStore.update { it.hookLauncher.hookPopup = checked }
-                    pushLauncherConfig()
                 }
                 sHookLauncherHookTransientTaskbar.setOnCheckedChangeListener { _, checked ->
                     if (isApplyingConfig) return@setOnCheckedChangeListener
                     config.hookLauncher.hookTransientTaskbar = checked
                     ConfigStore.update { it.hookLauncher.hookTransientTaskbar = checked }
-                    pushLauncherConfig()
                 }
                 sColoerd.setOnCheckedChangeListener { _, checked ->
                     if (isApplyingConfig) return@setOnCheckedChangeListener
@@ -394,10 +385,13 @@ class SettingActivity : AppCompatActivity() {
         }
     )
 
+    override fun onPause() {
+        super.onPause()
+        if (binding != null && !isApplyingConfig) saveTextFields()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         if (binding != null && !isApplyingConfig) saveTextFields()
-        // Keep the launcher in sync with whatever was saved when leaving.
-        pushLauncherConfig()
     }
 }

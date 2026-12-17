@@ -10,7 +10,7 @@ A performance-focused fork of [reYAMF](https://github.com/JuanArton/reYAMF), wit
 ![Preview](Preview/preview.gif)
 
 ## Requirements
-- Android 13+ (>= api 33); optimized for Android 14 (API 34)
+- Android 13+ (minSdk 33, targetSdk 36); tested in daily use on Android 14 (API 34)
 - Root + LSPosed/Vector
 - No cloud account: configuration and favorites stay on the device
 

@@ -16,31 +16,59 @@ object YAMFManagerProxy : IYAMFManager, DeathRecipient {
     private const val TAG = "reYAMFManagerProxy"
 
     private class ServiceProxy(private val obj: IYAMFManager) : InvocationHandler {
+        private val lastCallFailed = ThreadLocal.withInitial { false }
+
         override fun invoke(proxy: Any?, method: Method, args: Array<out Any?>?): Any? {
-            val result = method.invoke(obj, *args.orEmpty())
-            if (result == null) Log.i(TAG, "Call service method ${method.name}")
-            else Log.i(
-                TAG,
-                "Call service method ${method.name} with result " + result.toString().take(20)
-            )
-            return result
+            lastCallFailed.set(false)
+            return try {
+                val result = method.invoke(obj, *args.orEmpty())
+                // Never log token values (or other credential-like results).
+                if (method.name == "getLauncherToken") {
+                    Log.i(TAG, "Call service method getLauncherToken")
+                } else if (result == null) {
+                    Log.i(TAG, "Call service method ${method.name}")
+                } else {
+                    Log.i(
+                        TAG,
+                        "Call service method ${method.name} with result " + result.toString().take(20)
+                    )
+                }
+                result
+            } catch (throwable: Throwable) {
+                lastCallFailed.set(true)
+                Log.w(TAG, "Call service method ${method.name} failed", throwable)
+                when (method.returnType) {
+                    Integer.TYPE -> if (method.name == "getUid") -1 else 0
+                    java.lang.Long.TYPE -> 0L
+                    java.lang.Boolean.TYPE -> false
+                    else -> null
+                }
+            }
         }
+
+        fun didLastCallFail(): Boolean = lastCallFailed.get() == true
     }
 
     @Volatile
     private var service: IYAMFManager? = null
 
+    @Volatile
+    private var handler: ServiceProxy? = null
+
     fun linkService(binder: IBinder) {
+        val proxy = ServiceProxy(IYAMFManager.Stub.asInterface(binder))
+        handler = proxy
         service = Proxy.newProxyInstance(
             javaClass.classLoader,
             arrayOf(IYAMFManager::class.java),
-            ServiceProxy(IYAMFManager.Stub.asInterface(binder))
+            proxy
         ) as IYAMFManager
-        binder.linkToDeath(this, 0)
+        runCatching { binder.linkToDeath(this, 0) }
     }
 
     override fun binderDied() {
         service = null
+        handler = null
         Log.e(TAG, "Binder died")
     }
 
@@ -68,6 +96,18 @@ object YAMFManagerProxy : IYAMFManager, DeathRecipient {
 
     override fun updateConfig(newConfig: String) {
         service?.updateConfig(newConfig)
+    }
+
+    /**
+     * Delivers a config update and reports whether the module binder actually
+     * accepted it. ConfigStore only caches a write when this returns true, so an
+     * early update before the binder is linked cannot silently reappear later.
+     */
+    fun updateConfigSafe(newConfig: String): Boolean {
+        val current = service ?: return false
+        val proxy = handler ?: return false
+        current.updateConfig(newConfig)
+        return !proxy.didLastCallFail()
     }
 
     override fun getOpenWindowCount(): Int = service?.openWindowCount ?: 0

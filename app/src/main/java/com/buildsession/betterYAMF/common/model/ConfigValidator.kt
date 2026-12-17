@@ -24,7 +24,7 @@ object ConfigValidator {
     )
 
     fun normalize(input: Config, densityDpi: Int, sdkInt: Int): Config {
-        val maxReduceDpi = if (densityDpi > 72) densityDpi - 72 else 100_000
+        val maxReduceDpi = (densityDpi - 72).coerceAtLeast(0)
         val hook = runCatching { input.hookLauncher }.getOrNull() ?: Config.HookLauncher()
         val favApps = runCatching { input.favApps }.getOrNull()
             ?.filterNotNull()
@@ -71,9 +71,9 @@ object ConfigValidator {
             launchSideBarAtBoot = runCatching { input.launchSideBarAtBoot }.getOrDefault(true),
             enableSidebar = runCatching { input.enableSidebar }.getOrDefault(true),
             sidebarTransparency = runCatching { input.sidebarTransparency }.getOrDefault(40)
-                .coerceIn(0, 100),
+                .coerceIn(30, 100),
             sidebarWidth = runCatching { input.sidebarWidth }.getOrDefault(5)
-                .coerceIn(1, 32),
+                .coerceIn(2, 16),
             sidebarBarHeight = runCatching { input.sidebarBarHeight }.getOrDefault(50)
                 .coerceIn(40, 200),
             sidebarOpenMode = if (runCatching { input.sidebarOpenMode }.getOrDefault(1) == 1) 1 else 0,
@@ -81,9 +81,9 @@ object ConfigValidator {
                 .coerceIn(0, 50),
             dropCorner = runCatching { input.dropCorner }.getOrDefault(2).coerceIn(0, 3),
             gestureUpPercent = runCatching { input.gestureUpPercent }.getOrDefault(15)
-                .coerceIn(1, 100),
+                .coerceIn(5, 50),
             gestureSidePercent = runCatching { input.gestureSidePercent }.getOrDefault(30)
-                .coerceIn(1, 100),
+                .coerceIn(10, 100),
             animationSpeed = animationSpeed,
             forcePreventRelaunch = runCatching { input.forcePreventRelaunch }.getOrDefault(true)
         )

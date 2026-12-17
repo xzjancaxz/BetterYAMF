@@ -31,7 +31,7 @@ import com.juanarton.batterysense.batterymonitorservice.setServiceState
 import com.buildsession.betterYAMF.R
 import com.buildsession.betterYAMF.common.ConfigStore
 import com.buildsession.betterYAMF.databinding.SidebarLayoutBinding
-import com.buildsession.betterYAMF.manager.broadcastreceiver.BootReceiver
+import com.buildsession.betterYAMF.manager.broadcastreceiver.SidebarRestoreReceiver
 import com.buildsession.betterYAMF.manager.services.YAMFManagerProxy
 import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService.Companion.SERVICE_NOTIFICATION_ID
 import com.buildsession.betterYAMF.manager.sidebar.SidebarMenuService.Companion.SERVICE_NOTIF_CHANNEL_ID
@@ -87,9 +87,9 @@ class SidebarService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_APPLY_CONFIG && this::binding.isInitialized) {
             config.sidebarWidth =
-                intent.getIntExtra(EXTRA_WIDTH, config.sidebarWidth).coerceIn(1, 32)
+                intent.getIntExtra(EXTRA_WIDTH, config.sidebarWidth).coerceIn(2, 16)
             config.sidebarTransparency =
-                intent.getIntExtra(EXTRA_TRANSPARENCY, config.sidebarTransparency).coerceIn(0, 100)
+                intent.getIntExtra(EXTRA_TRANSPARENCY, config.sidebarTransparency).coerceIn(30, 100)
             config.sidebarBarHeight =
                 intent.getIntExtra(EXTRA_BAR_HEIGHT, config.sidebarBarHeight).coerceIn(40, 200)
             config.sidebarOpenMode =
@@ -117,7 +117,8 @@ class SidebarService : Service() {
         cancelMenuWatchdog()
         SidebarBarBridge.showBar = null
         SidebarBarBridge.menuShown = null
-        if (this::binding.isInitialized && barAttached) {
+        val hadAttachedBar = this::binding.isInitialized && barAttached
+        if (hadAttachedBar) {
             runCatching { windowManager.removeView(binding.root) }
             barAttached = false
         }
@@ -126,9 +127,9 @@ class SidebarService : Service() {
         // Some OEMs kill the app process when its task is swiped from recents
         // and do not restart sticky services. If the sidebar is still enabled,
         // schedule a wake-up broadcast that starts it again after the process
-        // is recreated. Disabling the sidebar persists enableSidebar=false
-        // first, so intentionally stopping it does not schedule a restore.
-        scheduleRestoreIfEnabled()
+        // is recreated. A service that never managed to attach its window
+        // (permission/overlay failure) must not re-arm the alarm every 2.5 s.
+        if (hadAttachedBar) scheduleRestoreIfEnabled()
         super.onDestroy()
     }
 
@@ -142,8 +143,8 @@ class SidebarService : Service() {
         if (!live.enableSidebar) return
         if (!Settings.canDrawOverlays(this)) return
         runCatching {
-            val intent = Intent(this, BootReceiver::class.java).setAction(
-                BootReceiver.ACTION_RESTORE_SIDEBAR
+            val intent = Intent(this, SidebarRestoreReceiver::class.java).setAction(
+                SidebarRestoreReceiver.ACTION_RESTORE_SIDEBAR
             )
             val pending = PendingIntent.getBroadcast(
                 this,
@@ -168,8 +169,8 @@ class SidebarService : Service() {
     }
 
     private fun sanitizeConfig() {
-        config.sidebarWidth = config.sidebarWidth.coerceIn(1, 32)
-        config.sidebarTransparency = config.sidebarTransparency.coerceIn(0, 100)
+        config.sidebarWidth = config.sidebarWidth.coerceIn(2, 16)
+        config.sidebarTransparency = config.sidebarTransparency.coerceIn(30, 100)
         config.sidebarBarHeight = config.sidebarBarHeight.coerceIn(40, 200)
         config.sidebarOpenMode = if (config.sidebarOpenMode == 1) 1 else 0
     }
@@ -430,6 +431,7 @@ class SidebarService : Service() {
                     .onFailure {
                         binding.root.alpha = 1f
                         Log.w("reYAMF", "SidebarService: unable to show bar again", it)
+                        scheduleRestoreIfEnabled()
                     }
             } else {
                 binding.root.visibility = View.VISIBLE

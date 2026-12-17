@@ -35,22 +35,22 @@ class ServiceProvider: ContentProvider() {
         selectionArgs: Array<out String>?
     ) = 0
 
+    private fun closeSharedMemory(extras: Bundle?) {
+        if (extras == null) return
+        runCatching {
+            extras.getParcelable<SharedMemory>("shared")?.close()
+        }
+    }
+
     private fun isAllowedLauncherCaller(callingUid: Int): Boolean {
         val ctx = context ?: return false
         val packages = runCatching { ctx.packageManager.getPackagesForUid(callingUid) }
             .getOrNull() ?: return false
-        val homePackage = runCatching {
-            ctx.packageManager.resolveActivity(
-                android.content.Intent(android.content.Intent.ACTION_MAIN)
-                    .addCategory(android.content.Intent.CATEGORY_HOME),
-                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
-            )?.activityInfo?.packageName
-        }.getOrNull()
         val allowed = setOf(
             "com.motorola.launcher3",
             "com.android.launcher3",
             "com.google.android.apps.nexuslauncher"
-        ) + listOfNotNull(homePackage)
+        )
         if (callingPackage !in allowed) return false
         return packages.any { it in allowed }
     }
@@ -58,16 +58,26 @@ class ServiceProvider: ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val callingUid = Binder.getCallingUid()
         if (method == "launcher_link") {
-            if (!isAllowedLauncherCaller(callingUid)) return null
-            val binder = YAMFManagerProxy.asBinder() ?: return null
-            val token = YAMFManagerProxy.getLauncherToken() ?: return null
-            return Bundle().apply {
-                putBinder("binder", binder)
-                putString("token", token)
+            // Only the per-boot token is returned. The raw YAMFManager binder is
+            // deliberately not exposed here: HookLauncher never needs it, and
+            // handing it to a launcher would bypass the HMAC/nonce bridge.
+            if (!isAllowedLauncherCaller(callingUid)) {
+                closeSharedMemory(extras)
+                return null
             }
+            val token = YAMFManagerProxy.getLauncherToken()
+            closeSharedMemory(extras)
+            if (token == null) return null
+            return Bundle().apply { putString("token", token) }
         }
-        if (callingUid != Process.SYSTEM_UID) return null
-        if (callingPackage != "android" || extras == null) return null
+        if (callingUid != Process.SYSTEM_UID) {
+            closeSharedMemory(extras)
+            return null
+        }
+        if (callingPackage != "android" || extras == null) {
+            closeSharedMemory(extras)
+            return null
+        }
         if (method == "save_screenshot") {
             val shared = extras.getParcelable<SharedMemory>("shared")
             if (shared == null) {
