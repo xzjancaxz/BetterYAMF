@@ -722,7 +722,7 @@ class AppWindow(
                 val topRootTask = getTopRootTask()
                 if (topRootTask != null) {
                     runCatching {
-                        Instances.activityTaskManager.moveRootTaskToDisplay(taskId, 0)
+                        Instances.activityTaskManager.moveRootTaskToDisplay(topRootTask.taskId, 0)
                     }.onSuccess {
                         preserveHostedTaskOnDestroy = true
                         binding.ibClose.callOnClick()
