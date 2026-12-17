@@ -367,11 +367,31 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         updateDimensions(context)
                         val wm = context.getSystemService(android.content.Context.WINDOW_SERVICE) as WindowManager
                         mCurrentRotation = wm.defaultDisplay.rotation
-                        // InputMonitor raw coordinates are in the natural display
-                        // orientation before API 35 and already visual from API 35
-                        // onward. The old bounds heuristic misclassified half of
-                        // the landscape screen depending on x/y coordinates.
-                        mIsAlreadyVisual = Build.VERSION.SDK_INT >= 35 || mCurrentRotation == 0
+                        // Determine the coordinate convention per touch instead
+                        // of trusting an SDK assumption: landscape input may be
+                        // already rotated (visual) or in natural display axes.
+                        // A coordinate set that only fits inside the visual
+                        // bounds is visual; a bottom-edge touch whose rotated
+                        // candidate is near the bottom (and whose visual reading
+                        // is not) is natural. Default to visual for ambiguous
+                        // points, which matches this ROM's InputMonitor events.
+                        if (Build.VERSION.SDK_INT >= 35 || mCurrentRotation == 0) {
+                            mIsAlreadyVisual = true
+                        } else {
+                            val inVisualBounds = rawX in 0f..mScreenWidth &&
+                                rawY in 0f..mScreenHeight
+                            val inNaturalBounds = rawX in 0f..mScreenHeight &&
+                                rawY in 0f..mScreenWidth
+                            val naturalY = if (mCurrentRotation == 1) {
+                                mScreenHeight - rawX
+                            } else {
+                                rawX
+                            }
+                            val bottomThreshold = mScreenHeight * .90f
+                            val visualBottom = inVisualBounds && rawY > bottomThreshold
+                            val naturalBottom = inNaturalBounds && naturalY > bottomThreshold
+                            mIsAlreadyVisual = !(naturalBottom && !visualBottom)
+                        }
                     }
 
                     val rawX = event.rawX
