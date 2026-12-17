@@ -1,5 +1,61 @@
 # Changelog
 
+## 1.5.7
+
+Stability, security and sidebar hardening from the v1.5.6 audit.
+
+### System and bridge safety
+- Contained uncaught exceptions in `runMain`/`runIO` coroutines (SupervisorJob
+  + exception handler + guarded entry points) so a failed callback can no
+  longer take down `system_server`; guarded `getAppIcon` on a worker executor
+  and validated `Instances` before window operations.
+- Scoped the `HIDE_NON_SYSTEM_OVERLAY_WINDOWS` exemption to YAMF overlays over
+  apps hosted on a managed virtual display (checked through
+  `WindowManagerService.setHideOverlayWindows`), so apps on the main display
+  keep their requested anti-overlay protection while the sidebar remains
+  visible over hosted windows.
+- Removed the raw manager binder from `launcher_link` (the launcher only needs
+  the per-boot token), restricted the launcher allowlist to supported launchers,
+  redacted token values from logs, caught proxy failures with safe defaults,
+  closed rejected `SharedMemory` descriptors, added open-count death recipients
+  and retried the app provider handshake with backoff.
+- Moved the sidebar restore alarm to a non-exported receiver.
+
+### Launcher, Back and sidebar
+- Taskbar/popup hooks now honour their live enable flags and only swallow the
+  original click when the signed bridge broadcast was delivered.
+- Fixed landscape API 34 gesture coordinate detection, stopped cancelling flings
+  on the same `ACTION_UP`, and cancelled pending rotation-cleanup timers as soon
+  as the user touches the launcher.
+- Increased the synthetic Back marker window to 3 s and require an exact task
+  match (no wildcard when the task id is unknown).
+- Finished the active Quickstep controller on abort instead of leaking it.
+- Sidebar menu height is now computed from the available display height, drag
+  clamping cannot throw on short screens, and dimensions are refreshed after
+  rotation. Closing the menu is idempotent with a fallback timer, so tapping
+  the picker dots during the close animation cannot leave an overlay stuck.
+- Favorites now match `userId` as well as component, orphan/unavailable
+  favorites are pruned, and a second tap during close no longer opens a window
+  twice. The embedded picker caches labels off the main thread with debounced
+  filtering.
+- Avoided repeated restore alarms when the overlay could not attach, removed
+  the dead 3 dp touch band and aligned overlay/gesture config ranges.
+
+### Config, window and release engineering
+- `ConfigStore` normalizes reads, caches only writes accepted by the module,
+  uses the cache during slow boot/restore and survives binder errors; Reset
+  updates the cache and text fields save on `onPause`; low-density DPI reduction
+  no longer overflows.
+- `AppWindow`: exact launcher/default-home matching, reset skips pinned/mini/
+  collapsed windows and accounts for frame insets, capture concurrency/bitmap
+  guards, trusted-overlay transaction close, `preserveHostedTaskOnDestroy`
+  set only after a successful move, and collapse/minimize transition guards.
+- Preview workflow uses a global concurrency group; release validation checks
+  the exact CHANGELOG heading, a positive `versionCode`, the fixed certificate
+  SHA-256 and runs `lintRelease`; `.gitignore` excludes signing material and
+  logs; docs wording and the instrumented sample test were corrected.
+
+
 ## 1.5.6
 
 - Fixed the sidebar bar and menu being separated from the right edge in

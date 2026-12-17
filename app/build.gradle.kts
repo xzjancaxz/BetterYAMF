@@ -10,7 +10,7 @@ plugins {
 
 android {
     val buildTime = System.currentTimeMillis()
-    val baseVersionName = "1.5.6"
+    val baseVersionName = "1.5.7"
     namespace = "com.buildsession.betterYAMF"
     compileSdk = 36
 
@@ -18,7 +18,7 @@ android {
         applicationId = "com.buildsession.betterYAMF"
         minSdk = 33
         targetSdk = 36
-        versionCode = 36
+        versionCode = 37
         versionName = baseVersionName
 
         ndk {
