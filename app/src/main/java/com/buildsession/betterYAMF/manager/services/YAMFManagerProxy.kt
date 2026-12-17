@@ -38,9 +38,9 @@ object YAMFManagerProxy : IYAMFManager, DeathRecipient {
                 lastCallFailed.set(true)
                 Log.w(TAG, "Call service method ${method.name} failed", throwable)
                 when (method.returnType) {
-                    Integer.TYPE -> if (method.name == "getUid") -1 else 0
-                    java.lang.Long.TYPE -> 0L
-                    java.lang.Boolean.TYPE -> false
+                    Int::class.javaPrimitiveType -> if (method.name == "getUid") -1 else 0
+                    Long::class.javaPrimitiveType -> 0L
+                    Boolean::class.javaPrimitiveType -> false
                     else -> null
                 }
             }

@@ -380,7 +380,7 @@ class SidebarMenuService() : LifecycleService() {
             }
         }
 
-        val menuLongClick: (AppInfo) -> Unit = { app ->
+        val menuLongClick: (AppInfo) -> Unit = menuLongClick@ { app ->
             if (isHiding) return@menuLongClick
             if (favoriteCount >= LocalDataSource.MAX_FAVORITES) {
                 Toast.makeText(this, getString(R.string.favorites_full), Toast.LENGTH_SHORT).show()
