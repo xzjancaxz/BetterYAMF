@@ -4,8 +4,6 @@ on:
   push:
     tags:
       - "v*"
-    branches:
-      - "feat/pulido"
   workflow_dispatch:
 
 permissions:
@@ -151,19 +149,6 @@ jobs:
             fi
           fi
           echo "APK_NAME=$(basename "$OUT")" >> "$GITHUB_ENV"
-
-      - name: Publish signed test APK to preview (temporary branch trigger)
-        if: github.ref == 'refs/heads/feat/pulido'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          asset="$(basename release/*.apk)"
-          if ! gh release view preview --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create preview --repo "$GITHUB_REPOSITORY" --prerelease --title "Preview build" --notes "Automatic preview build."
-          fi
-          gh release upload preview release/*.apk --repo "$GITHUB_REPOSITORY" --clobber
-          echo "Uploaded signed test APK: $asset"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
