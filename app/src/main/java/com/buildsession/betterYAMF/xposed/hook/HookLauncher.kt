@@ -378,10 +378,12 @@ class HookLauncher : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         if (Build.VERSION.SDK_INT >= 35 || mCurrentRotation == 0) {
                             mIsAlreadyVisual = true
                         } else {
-                            val inVisualBounds = rawX in 0f..mScreenWidth &&
-                                rawY in 0f..mScreenHeight
-                            val inNaturalBounds = rawX in 0f..mScreenHeight &&
-                                rawY in 0f..mScreenWidth
+                            val visualWidth = mScreenWidth.toFloat()
+                            val visualHeight = mScreenHeight.toFloat()
+                            val inVisualBounds = rawX in 0f..visualWidth &&
+                                rawY in 0f..visualHeight
+                            val inNaturalBounds = rawX in 0f..visualHeight &&
+                                rawY in 0f..visualWidth
                             val naturalY = if (mCurrentRotation == 1) {
                                 mScreenHeight - rawX
                             } else {
