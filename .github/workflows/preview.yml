@@ -56,12 +56,15 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Upload build log when it fails
+      - name: Report build errors
         if: steps.build.outcome == 'failure'
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log-${{ github.run_number }}
-          path: build.log
+        shell: bash
+        run: |
+          echo "Build failed; reporting key error lines as annotations"
+          grep -nE '^e: |^w: .*error|error:|Error:|FAILURE|What went wrong|Caused by:|Lint found|Unresolved reference|Exception' build.log | head -80 | while IFS= read -r line; do
+            clean="$(printf '%s' "$line" | tr '\n' ' ' | cut -c1-400)"
+            echo "::error::$clean"
+          done
 
       - name: Fail the job if the build failed
         if: steps.build.outcome == 'failure'
