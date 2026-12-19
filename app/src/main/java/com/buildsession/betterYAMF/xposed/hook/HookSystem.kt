@@ -376,7 +376,7 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
                 "com.android.server.wm.ActivityStarter",
                 lpparam.classLoader
             )
-            XposedBridge.hookAllMethods(
+            val externalLaunchHooks = XposedBridge.hookAllMethods(
                 activityStarterClass,
                 "startActivityInner",
                 object : XC_MethodHook() {
@@ -399,6 +399,7 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
                     }
                 }
             )
+            log(TAG, "ActivityStarter.startActivityInner external link hook installed=${externalLaunchHooks.isNotEmpty()} (${externalLaunchHooks.size})")
         }.onFailure {
             log(TAG, "Unable to hook ActivityStarter.startActivityInner for external links", it)
         }
