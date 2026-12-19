@@ -99,12 +99,30 @@ jobs:
           fi
 
       - name: Build, test and lint
+        id: build
+        continue-on-error: true
         env:
           RELEASE_KEYSTORE_PATH: ${{ steps.keystore.outputs.available == 'true' && format('{0}/betteryamf-release.keystore', runner.temp) || '' }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease testDebugUnitTest lintRelease --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          set +e
+          ./gradlew assembleRelease testDebugUnitTest lintRelease --stacktrace 2>&1 | tee release-build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -nE '^e: |error:|Error:|FAILURE|What went wrong|Caused by:|Lint found|Unresolved reference|Missing class|R8' release-build.log | head -60 | while IFS= read -r line; do
+              clean="$(printf '%s' "$line" | tr '\n' ' ' | cut -c1-400)"
+              echo "::error::$clean"
+            done
+          fi
+          exit "$rc"
+
+      - name: Fail the job if the build failed
+        if: steps.build.outcome == 'failure'
+        run: exit 1
 
       - name: Prepare APK
         env:
