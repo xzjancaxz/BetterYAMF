@@ -39,7 +39,25 @@ jobs:
         run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
 
       - name: Build debug APK
-        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
+        id: build
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          set +e
+          ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug 2>&1 | tee build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -nE '^e: |error:|Error:|FAILURE|What went wrong|Caused by:|Lint found|Unresolved reference' build.log | head -50 | while IFS= read -r line; do
+              clean="$(printf '%s' "$line" | tr '\n' ' ' | cut -c1-400)"
+              echo "::error::$clean"
+            done
+          fi
+          exit "$rc"
+
+      - name: Fail the job if the build failed
+        if: steps.build.outcome == 'failure'
+        run: exit 1
 
       - name: Stage the APK with a unique name
         run: |
