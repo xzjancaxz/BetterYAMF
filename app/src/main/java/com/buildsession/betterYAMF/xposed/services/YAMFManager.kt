@@ -665,7 +665,7 @@ object YAMFManager : IYAMFManager.Stub() {
             if (isProtectedExternalTarget(targetPkg)) return@runCatching false
             if (targetInfo.name == "com.android.internal.app.ChooserActivity") return@runCatching false
 
-            val component = (XposedHelpers.getObjectField(target, "mActivityComponent") as? ComponentName)
+            val targetComponent = (XposedHelpers.getObjectField(target, "mActivityComponent") as? ComponentName)
                 ?: ComponentName(targetInfo.packageName, targetInfo.name)
             val targetIntent = runCatching {
                 XposedHelpers.getObjectField(target, "intent") as? Intent
@@ -675,7 +675,7 @@ object YAMFManager : IYAMFManager.Stub() {
             val launchIntent = Intent(targetIntent ?: Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
             }).apply {
-                component = component
+                this.component = targetComponent
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 // A redirected target is a fresh task in its own window.
                 removeFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
@@ -695,7 +695,7 @@ object YAMFManager : IYAMFManager.Stub() {
                 runCatching {
                     createWindow(
                         StartCmd(
-                            componentName = component,
+                            componentName = targetComponent,
                             userId = userId,
                             launchIntent = launchIntent
                         )
