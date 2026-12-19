@@ -635,24 +635,21 @@ object YAMFManager : IYAMFManager.Stub() {
      * target activity inside the old virtual display.
      */
     fun handleExternalActivityLaunch(starter: Any, target: Any?, source: Any?): Boolean {
-        if (!Instances.isInitialized || target == null || source == null) {
-            Log.i("BetterYAMF", "extLaunch skip: target=$target source=$source initialized=${Instances.isInitialized}")
-            return false
-        }
+        if (!Instances.isInitialized || target == null || source == null) return false
         return runCatching {
             val request = runCatching {
                 XposedHelpers.getObjectField(starter, "mRequest")
             }.getOrNull()
             if (request != null) {
-                val resultTo = runCatching {
-                    XposedHelpers.getObjectField(request, "resultTo") as? IBinder
-                }.getOrNull()
+                // Activity.startActivity() also passes its window token as
+                // resultTo even when no result is requested; only a non-negative
+                // requestCode means the caller really expects a result.
+                val requestCode = runCatching {
+                    XposedHelpers.getIntField(request, "requestCode")
+                }.getOrDefault(-1)
                 // Result-returning flows (file pickers, OAuth, permission
                 // prompts) must stay in the source window so they can return.
-                if (resultTo != null) {
-                    Log.i("BetterYAMF", "extLaunch skip: resultTo present")
-                    return@runCatching false
-                }
+                if (requestCode >= 0) return@runCatching false
             }
             val sourceDisplayId = runCatching {
                 XposedHelpers.callMethod(source, "getDisplayId") as? Int
@@ -664,10 +661,6 @@ object YAMFManager : IYAMFManager.Stub() {
             val targetInfo = XposedHelpers.getObjectField(target, "info") as? ActivityInfo
                 ?: return@runCatching false
             val targetPkg = targetInfo.packageName ?: return@runCatching false
-            Log.i(
-                "BetterYAMF",
-                "extLaunch check: $sourcePkg(display=$sourceDisplayId,managed=${isManagedDisplay(sourceDisplayId)}) -> $targetPkg/${targetInfo.name}"
-            )
             if (sourceDisplayId <= 0 || !isManagedDisplay(sourceDisplayId)) {
                 return@runCatching false
             }
@@ -716,7 +709,6 @@ object YAMFManager : IYAMFManager.Stub() {
             }
             true
         }.onFailure {
-            Log.i("BetterYAMF", "extLaunch helper failed", it)
             log(TAG, "External launch redirect failed", it)
         }.getOrDefault(false)
     }
