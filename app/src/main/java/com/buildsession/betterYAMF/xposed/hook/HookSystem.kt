@@ -372,6 +372,38 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
         }
 
         runCatching {
+            val activityStarterClass = XposedHelpers.findClass(
+                "com.android.server.wm.ActivityStarter",
+                lpparam.classLoader
+            )
+            XposedBridge.hookAllMethods(
+                activityStarterClass,
+                "startActivityInner",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        runCatching {
+                            val redirected = YAMFManager.handleExternalActivityLaunch(
+                                param.thisObject,
+                                param.args.getOrNull(0),
+                                param.args.getOrNull(1)
+                            )
+                            if (redirected) {
+                                // ActivityManager.START_SUCCESS: the launch was
+                                // handed to the new YAMF window, skip placing it
+                                // inside the source virtual display.
+                                param.result = 0
+                            }
+                        }.onFailure {
+                            log(TAG, "External launch redirect hook failed", it)
+                        }
+                    }
+                }
+            )
+        }.onFailure {
+            log(TAG, "Unable to hook ActivityStarter.startActivityInner for external links", it)
+        }
+
+        runCatching {
             val activityRecordClass = XposedHelpers.findClass(
                 "com.android.server.wm.ActivityRecord",
                 lpparam.classLoader

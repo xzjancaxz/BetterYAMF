@@ -628,6 +628,103 @@ object YAMFManager : IYAMFManager.Stub() {
             }
     }.getOrNull()
 
+    /**
+     * Opens a link/external app launched from a hosted window in a brand-new
+     * YAMF window instead of letting Android replace the activity inside the
+     * source window. Runs from HookSystem before ActivityStarter starts the
+     * target activity inside the old virtual display.
+     */
+    fun handleExternalActivityLaunch(starter: Any, target: Any?, source: Any?): Boolean {
+        if (!Instances.isInitialized || target == null || source == null) return false
+        return runCatching {
+            val request = runCatching {
+                XposedHelpers.getObjectField(starter, "mRequest")
+            }.getOrNull()
+            if (request != null) {
+                val resultTo = runCatching {
+                    XposedHelpers.getObjectField(request, "resultTo") as? IBinder
+                }.getOrNull()
+                // Result-returning flows (file pickers, OAuth, permission
+                // prompts) must stay in the source window so they can return.
+                if (resultTo != null) return@runCatching false
+            }
+            val sourceDisplayId = runCatching {
+                XposedHelpers.callMethod(source, "getDisplayId") as? Int
+            }.getOrNull() ?: return@runCatching false
+            if (sourceDisplayId <= 0 || !isManagedDisplay(sourceDisplayId)) {
+                return@runCatching false
+            }
+            val sourceInfo = XposedHelpers.getObjectField(source, "info") as? ActivityInfo
+            val sourcePkg = sourceInfo?.packageName
+                ?: XposedHelpers.getObjectField(source, "packageName") as? String
+                ?: return@runCatching false
+            val targetInfo = XposedHelpers.getObjectField(target, "info") as? ActivityInfo
+                ?: return@runCatching false
+            val targetPkg = targetInfo.packageName ?: return@runCatching false
+            if (targetPkg.isBlank() || targetPkg == sourcePkg) return@runCatching false
+            if (isProtectedExternalTarget(targetPkg)) return@runCatching false
+            if (targetInfo.name == "com.android.internal.app.ChooserActivity") return@runCatching false
+
+            val component = (XposedHelpers.getObjectField(target, "mActivityComponent") as? ComponentName)
+                ?: ComponentName(targetInfo.packageName, targetInfo.name)
+            val targetIntent = runCatching {
+                XposedHelpers.getObjectField(target, "intent") as? Intent
+            }.getOrNull() ?: runCatching {
+                XposedHelpers.callMethod(target, "getIntent") as? Intent
+            }.getOrNull()
+            val launchIntent = Intent(targetIntent ?: Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }).apply {
+                component = component
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                // A redirected target is a fresh task in its own window.
+                removeFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+            }
+            val userId = runCatching {
+                XposedHelpers.getIntField(target, "mUserId")
+            }.getOrElse {
+                runCatching {
+                    if (request != null) XposedHelpers.getIntField(request, "userId") else 0
+                }.getOrDefault(0)
+            }
+            Log.i(
+                "BetterYAMF",
+                "Redirecting external launch $sourcePkg -> $targetPkg from display $sourceDisplayId"
+            )
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    createWindow(
+                        StartCmd(
+                            componentName = component,
+                            userId = userId,
+                            launchIntent = launchIntent
+                        )
+                    )
+                }.onFailure {
+                    log(TAG, "Unable to open external launch in a new YAMF window", it)
+                }
+            }
+            true
+        }.onFailure {
+            log(TAG, "External launch redirect failed", it)
+        }.getOrDefault(false)
+    }
+
+    private fun isProtectedExternalTarget(pkg: String): Boolean =
+        pkg == "android" ||
+            pkg == "com.android.systemui" ||
+            pkg == "com.android.permissioncontroller" ||
+            pkg == "com.google.android.permissioncontroller" ||
+            pkg == "com.android.packageinstaller" ||
+            pkg == "com.google.android.packageinstaller" ||
+            pkg == "com.android.documentsui" ||
+            pkg == "com.google.android.documentsui" ||
+            pkg == "com.android.phone" ||
+            pkg == "com.android.server.telecom" ||
+            pkg == "com.google.android.gms" ||
+            pkg.startsWith("com.google.android.gms.") ||
+            pkg.startsWith("com.android.providers.")
+
     fun createWindow(startCmd: StartCmd?) {
         if (!Instances.isInitialized) {
             log(TAG, "createWindow ignored: Instances not initialized")
@@ -683,7 +780,7 @@ object YAMFManager : IYAMFManager.Stub() {
                 options, "setLaunchWindowingMode", WINDOWING_MODE_FREEFORM
             )
             runCatching { options.setLaunchBounds(defaultSmoothBounds()) }
-            val intent = Intent().apply {
+            val intent = Intent(resolvedCmd?.launchIntent ?: Intent()).apply {
                 component = targetComponent
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)

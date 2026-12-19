@@ -59,6 +59,30 @@ val emptyContextParams = ContextParams.Builder().build()
 
 fun Context.createContext() = createContext(emptyContextParams)
 
+fun startActivityIntent(
+    context: Context,
+    intent: Intent,
+    userId: Int,
+    displayId: Int
+) {
+    context.invokeMethod(
+        "startActivityAsUser",
+        args(
+            Intent(intent).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            ActivityOptions.makeBasic().apply {
+                launchDisplayId = displayId
+                this.invokeMethod("setCallerDisplayId", args(displayId), argTypes(Integer.TYPE))
+            }.toBundle(),
+            UserHandle::class.java.newInstance(
+                args(userId),
+                argTypes(Integer.TYPE)
+            )
+        ), argTypes(Intent::class.java, Bundle::class.java, UserHandle::class.java)
+    )
+}
+
 fun startActivity(
     context: Context,
     componentName: ComponentName,
@@ -146,13 +170,28 @@ fun moveTaskVerified(context: Context, cmd: StartCmd, displayId: Int) {
 
 fun StartCmd.startAuto(displayId: Int) {
     fun startFresh() {
-        val component = componentName ?: return
         val user = userId ?: 0
+        val originalIntent = launchIntent
+        if (originalIntent != null) {
+            runCatching {
+                startActivityIntent(Instances.systemContext, originalIntent, user, displayId)
+            }.onException {
+                TipUtil.showToast("can't start activity ${originalIntent.component}")
+            }
+            return
+        }
+        val component = componentName ?: return
         runCatching {
             startActivity(Instances.systemContext, component, user, displayId)
         }.onException {
             TipUtil.showToast("can't start activity $component")
         }
+    }
+    if (launchIntent != null) {
+        // Redirected external link: always open a fresh activity in this new
+        // window with the original Intent (action/data/extras) preserved.
+        startFresh()
+        return
     }
     // Honour the Launch Method setting:
     // 0 Move Task   -> move the existing task to the display (fall back to a

@@ -3,6 +3,7 @@ package com.buildsession.betterYAMF.manager.ui.setting
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.view.View
 import androidx.activity.enableEdgeToEdge
@@ -70,6 +71,11 @@ class SettingActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= API_37) config.windowMode = 0
             applyConfigToViews()
 
+            btnAccessibility.setOnClickListener {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            }
             btnResetConfig.setOnClickListener {
                 MaterialAlertDialogBuilder(this@SettingActivity)
                     .setTitle(R.string.reset_config_title)

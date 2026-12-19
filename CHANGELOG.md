@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.5.8
+
+- External links/app launches from an app hosted in a YAMF window now open the
+  target app in a **new freeform YAMF window** while the original window stays
+  unchanged. The original `Intent` (action, data/URI, extras, flags) is
+  preserved on the fresh VirtualDisplay. Same-app navigation, result-returning
+  flows (file pickers/OAuth/permission prompts) and protected system UI keep
+  their original in-window behavior; a Resolver/Chooser stays in the source
+  window and the chosen target opens in the new window.
+- Restored the minimal self-scoped `AccessibilityService` keep-alive used by
+  YAMFsquared/reYAMF (empty callbacks, `canRetrieveWindowContent=false`,
+  package filter to BetterYAMF only). It has no persistent notification,
+  starts/refreshes the sidebar service when connected, and is exposed through
+  an "Open Accessibility settings (keep alive)" button in Settings. Battery
+  optimization exemption and the restore alarm remain as fallback.
+- Added strings in default/Chinese resources and disabled the old manifest
+  label hardcoding; version bumped to 1.5.8 (versionCode 38).
+
+
 ## 1.5.7
 
 Stability, security and sidebar hardening from the v1.5.6 audit.

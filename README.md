@@ -1,6 +1,6 @@
 [![Build](https://github.com/xzjancaxz/BetterYAMF/actions/workflows/release.yml/badge.svg)](https://github.com/xzjancaxz/BetterYAMF/actions/workflows/release.yml)
 [![Latest release](https://img.shields.io/github/v/release/xzjancaxz/BetterYAMF?display_name=tag)](https://github.com/xzjancaxz/BetterYAMF/releases)
-[![Changelog](https://img.shields.io/badge/changelog-v1.5.7-blue)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/changelog-v1.5.8-blue)](CHANGELOG.md)
 
 # BetterYAMF
 
@@ -32,6 +32,7 @@ A performance-focused fork of [reYAMF](https://github.com/JuanArton/reYAMF), wit
 - Install it over the previous version (`pm install -r -d` keeps favorites/config) or normally from the file manager
 - Enable the module in LSPosed and scope it to **System Framework (`android`)** plus your launcher
 - Grant "Display over other apps" (`SYSTEM_ALERT_WINDOW`) for the sidebar and floating windows
+- Recommended: enable **BetterYAMF background service** in Accessibility settings (also reachable from the in-app Settings button) so Android keeps the sidebar process alive without a persistent notification
 - Reboot
 
 ## Build locally
@@ -49,8 +50,8 @@ back to debug signing for testing only.
 ## GitHub Actions release
 Push a version tag to build, test, sign, and publish an APK automatically:
 ```bash
-git tag v1.5.7
-git push origin v1.5.7
+git tag v1.5.8
+git push origin v1.5.8
 ```
 
 The workflow also uploads the APK as a workflow artifact. Running it manually from

@@ -29,6 +29,8 @@
     <string name="default_window_size_text">默认窗口大小</string>
     <string name="ime_switch_text">在窗口中显示输入法\n必须启用 VIRTUAL_DISPLAY_FLAG_PUBLIC</string>
     <string name="keep_alive_service_text">保持 BetterYAMF 在后台运行</string>
+    <string name="accessibility_service_label">BetterYAMF 后台服务</string>
+    <string name="open_accessibility_settings">打开无障碍设置（保持后台运行）</string>
     <string name="collapsed_app_icon">折叠视图的应用图标</string>
     <string name="wow_nsuch_empty">哇！\n空荡荡~</string>
     <string name="enable_sidebar">启用侧边栏</string>
