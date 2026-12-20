@@ -4,8 +4,6 @@ on:
   push:
     tags:
       - "v*"
-    branches:
-      - "feat/pulido"
   workflow_dispatch:
 
 permissions:
@@ -99,37 +97,17 @@ jobs:
           fi
 
       - name: Build, test and lint
-        id: build
-        continue-on-error: true
         env:
           RELEASE_KEYSTORE_PATH: ${{ steps.keystore.outputs.available == 'true' && format('{0}/betteryamf-release.keystore', runner.temp) || '' }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        shell: bash
         run: |
-          set -o pipefail
-          set +e
-          : > release-build.log
           # Keep debug (unit tests) and release KSP tasks in separate Gradle
           # invocations: both variants export to app/schemas and concurrent
           # schema reads/writes caused intermittent truncated-JSON KSP errors.
-          for tasks in "assembleRelease lintRelease" "testDebugUnitTest"; do
-            # shellcheck disable=SC2086
-            ./gradlew --no-daemon $tasks --stacktrace 2>&1 | tee -a release-build.log
-            rc=${PIPESTATUS[0]}
-            if [ "$rc" -ne 0 ]; then
-              grep -nE '^e: |error:|Error:|FAILURE|What went wrong|Caused by:|Lint found|Unresolved reference|Missing class|R8' release-build.log | head -60 | while IFS= read -r line; do
-                clean="$(printf '%s' "$line" | tr '\n' ' ' | cut -c1-400)"
-                echo "::error::$clean"
-              done
-              exit "$rc"
-            fi
-          done
-
-      - name: Fail the job if the build failed
-        if: steps.build.outcome == 'failure'
-        run: exit 1
+          ./gradlew --no-daemon assembleRelease lintRelease --stacktrace
+          ./gradlew --no-daemon testDebugUnitTest --stacktrace
 
       - name: Prepare APK
         env:
@@ -176,19 +154,6 @@ jobs:
             fi
           fi
           echo "APK_NAME=$(basename "$OUT")" >> "$GITHUB_ENV"
-
-      - name: Publish signed test APK to preview (temporary branch trigger)
-        if: github.ref == 'refs/heads/feat/pulido'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          asset="$(basename release/*.apk)"
-          if ! gh release view preview --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create preview --repo "$GITHUB_REPOSITORY" --prerelease --title "Preview build" --notes "Automatic preview build."
-          fi
-          gh release upload preview release/*.apk --repo "$GITHUB_REPOSITORY" --clobber
-          echo "Uploaded signed test APK: $asset"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4

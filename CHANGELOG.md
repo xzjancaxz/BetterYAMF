@@ -17,6 +17,9 @@
   optimization exemption and the restore alarm remain as fallback.
 - Added strings in default/Chinese resources and disabled the old manifest
   label hardcoding; version bumped to 1.5.8 (versionCode 38).
+- Release CI now runs the release build/lint and the debug unit tests in
+  separate sequential Gradle invocations, avoiding intermittent Room KSP
+  schema-export truncation races between variants.
 
 
 ## 1.5.7
