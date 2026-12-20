@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.IPackageManager
 import android.os.Build
+import android.os.IBinder
 import com.buildsession.betterYAMF.BuildConfig
 import com.buildsession.betterYAMF.xposed.services.UserService
 import com.buildsession.betterYAMF.xposed.services.YAMFManager
@@ -372,37 +373,61 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
         }
 
         runCatching {
-            val activityStarterClass = XposedHelpers.findClass(
-                "com.android.server.wm.ActivityStarter",
+            val activityTaskManagerServiceClass = XposedHelpers.findClass(
+                "com.android.server.wm.ActivityTaskManagerService",
                 lpparam.classLoader
             )
-            val externalLaunchHooks = XposedBridge.hookAllMethods(
-                activityStarterClass,
-                "startActivityInner",
+            val hooks = XposedBridge.hookAllMethods(
+                activityTaskManagerServiceClass,
+                "startActivityAsUser",
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         runCatching {
-                            val redirected = YAMFManager.handleExternalActivityLaunch(
-                                param.thisObject,
-                                param.args.getOrNull(0),
-                                param.args.getOrNull(1)
-                            )
-                            if (redirected) {
-                                // Cancel this launch cleanly (START_CANCELED = -94)
-                                // and let YAMFManager open the target in its own
-                                // new window; returning success here made
-                                // ActivityStarter finish in an inconsistent state.
-                                param.result = -94
+                            val args = param.args
+                            val types = param.method.parameterTypes
+                            var intent: Intent? = null
+                            var callingPackage: String? = null
+                            var resultTo: IBinder? = null
+                            var requestCode = -1
+                            var userId = 0
+                            var stringCount = 0
+                            var intCount = 0
+                            for (i in types.indices) {
+                                val value = args.getOrNull(i)
+                                when (types[i]) {
+                                    Intent::class.java -> intent = value as? Intent
+                                    String::class.java -> {
+                                        if (stringCount == 0) callingPackage = value as? String
+                                        stringCount++
+                                    }
+                                    IBinder::class.java -> resultTo = value as? IBinder
+                                    Int::class.javaPrimitiveType -> {
+                                        when (intCount) {
+                                            0 -> requestCode = (value as? Int) ?: -1
+                                            2 -> userId = (value as? Int) ?: 0
+                                        }
+                                        intCount++
+                                    }
+                                }
+                            }
+                            if (intent != null && callingPackage != null && resultTo != null &&
+                                YAMFManager.handleExternalActivityStart(
+                                    intent, callingPackage, resultTo, requestCode, userId
+                                )
+                            ) {
+                                // URL/activity link from a hosted app: return
+                                // START_SUCCESS without entering ActivityStarter at all.
+                                param.result = 0
                             }
                         }.onFailure {
-                            log(TAG, "External launch redirect hook failed", it)
+                            log(TAG, "External launch service hook failed", it)
                         }
                     }
                 }
             )
-            log(TAG, "ActivityStarter.startActivityInner external link hook installed=${externalLaunchHooks.isNotEmpty()} (${externalLaunchHooks.size})")
+            log(TAG, "ActivityTaskManagerService.startActivityAsUser external link hook installed=${hooks.isNotEmpty()} (${hooks.size})")
         }.onFailure {
-            log(TAG, "Unable to hook ActivityStarter.startActivityInner for external links", it)
+            log(TAG, "Unable to hook ActivityTaskManagerService.startActivityAsUser for external links", it)
         }
 
         runCatching {

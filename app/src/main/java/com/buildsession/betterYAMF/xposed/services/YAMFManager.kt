@@ -9,6 +9,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.IPackageManagerHidden
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.content.pm.PackageManagerHidden
 import android.content.pm.UserInfo
 import android.graphics.Bitmap
@@ -629,75 +631,46 @@ object YAMFManager : IYAMFManager.Stub() {
     }.getOrNull()
 
     /**
-     * Opens a link/external app launched from a hosted window in a brand-new
-     * YAMF window instead of letting Android replace the activity inside the
-     * source window. Runs from HookSystem before ActivityStarter starts the
-     * target activity inside the old virtual display.
+     * Opens a link/external app launched by an app hosted on a YAMF display in
+     * a brand-new YAMF window, keeping the original window untouched.
+     *
+     * Hooked at ActivityTaskManagerService.startActivityAsUser before an
+     * ActivityStarter is even obtained: returning here returns START_SUCCESS
+     * to the caller without touching ActivityStarter's pool, and the delayed
+     * window creation runs after the caller's binder call has completed.
      */
-    fun handleExternalActivityLaunch(starter: Any, target: Any?, source: Any?): Boolean {
-        if (!Instances.isInitialized || target == null || source == null) return false
+    fun handleExternalActivityStart(
+        intent: Intent?,
+        callingPackage: String?,
+        resultTo: IBinder?,
+        requestCode: Int,
+        userId: Int
+    ): Boolean {
+        if (!Instances.isInitialized || intent == null || callingPackage.isNullOrBlank() ||
+            resultTo == null || requestCode >= 0) return false
         return runCatching {
-            val request = runCatching {
-                XposedHelpers.getObjectField(starter, "mRequest")
-            }.getOrNull()
-            if (request != null) {
-                // Activity.startActivity() also passes its window token as
-                // resultTo even when no result is requested; only a non-negative
-                // requestCode means the caller really expects a result.
-                val requestCode = runCatching {
-                    XposedHelpers.getIntField(request, "requestCode")
-                }.getOrDefault(-1)
-                // Result-returning flows (file pickers, OAuth, permission
-                // prompts) must stay in the source window so they can return.
-                if (requestCode >= 0) return@runCatching false
-            }
-            val sourceDisplayId = runCatching {
-                XposedHelpers.callMethod(source, "getDisplayId") as? Int
-            }.getOrNull() ?: return@runCatching false
-            val sourceInfo = XposedHelpers.getObjectField(source, "info") as? ActivityInfo
-            val sourcePkg = sourceInfo?.packageName
-                ?: XposedHelpers.getObjectField(source, "packageName") as? String
-                ?: return@runCatching false
-            val targetInfo = XposedHelpers.getObjectField(target, "info") as? ActivityInfo
-                ?: return@runCatching false
-            val targetPkg = targetInfo.packageName ?: return@runCatching false
+            val sourceDisplayId = currentDisplayId
             if (sourceDisplayId <= 0 || !isManagedDisplay(sourceDisplayId)) {
                 return@runCatching false
             }
-            if (targetPkg.isBlank() || targetPkg == sourcePkg) return@runCatching false
+            val targetComponent = resolveExternalTargetComponent(intent, userId)
+                ?: return@runCatching false
+            val targetPkg = targetComponent.packageName ?: return@runCatching false
+            if (targetPkg.isBlank() || targetPkg == callingPackage) return@runCatching false
             if (isProtectedExternalTarget(targetPkg)) return@runCatching false
-            if (targetInfo.name == "com.android.internal.app.ChooserActivity") return@runCatching false
+            if (targetComponent.className == "com.android.internal.app.ChooserActivity" ||
+                targetComponent.className == "com.android.internal.app.ResolverActivity"
+            ) return@runCatching false
 
-            val targetComponent = (XposedHelpers.getObjectField(target, "mActivityComponent") as? ComponentName)
-                ?: ComponentName(targetInfo.packageName, targetInfo.name)
-            val targetIntent = runCatching {
-                XposedHelpers.getObjectField(target, "intent") as? Intent
-            }.getOrNull() ?: runCatching {
-                XposedHelpers.callMethod(target, "getIntent") as? Intent
-            }.getOrNull()
-            val launchIntent = Intent(targetIntent ?: Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
-            }).apply {
-                this.component = targetComponent
+            val launchIntent = Intent(intent).apply {
+                component = targetComponent
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                // A redirected target is a fresh task in its own window.
                 removeFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
-            }
-            val userId = runCatching {
-                XposedHelpers.getIntField(target, "mUserId")
-            }.getOrElse {
-                runCatching {
-                    if (request != null) XposedHelpers.getIntField(request, "userId") else 0
-                }.getOrDefault(0)
             }
             Log.i(
                 "BetterYAMF",
-                "Redirecting external launch $sourcePkg -> $targetPkg from display $sourceDisplayId"
+                "Redirecting external launch $callingPackage -> $targetPkg from display $sourceDisplayId"
             )
-            // Let the original (cancelled) activity-start transaction finish
-            // its bookkeeping and transitions before starting the new window.
-            // Launching immediately raced ActivityStarter's pool cleanup and
-            // produced "Already in the pool!"/transition mismatches.
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 runCatching {
                     createWindow(
@@ -719,6 +692,38 @@ object YAMFManager : IYAMFManager.Stub() {
         }.onFailure {
             log(TAG, "External launch redirect failed", it)
         }.getOrDefault(false)
+    }
+
+    private fun resolveExternalTargetComponent(intent: Intent, userId: Int): ComponentName? {
+        intent.component?.let { return it }
+        val resolvedType = runCatching {
+            intent.resolveTypeIfNeeded(Instances.systemContext.contentResolver)
+        }.getOrNull()
+        val resolveInfo = listOf(
+            PackageManager.MATCH_DEFAULT_ONLY.toLong(),
+            PackageManager.MATCH_DEFAULT_ONLY
+        ).firstNotNullOfOrNull { flags ->
+            runCatching {
+                XposedHelpers.callMethod(
+                    Instances.iPackageManager,
+                    "resolveIntent",
+                    intent,
+                    resolvedType,
+                    flags,
+                    userId
+                ) as? ResolveInfo
+            }.getOrNull()
+        } ?: runCatching {
+            Instances.systemContext.packageManager.resolveActivity(
+                intent,
+                PackageManager.MATCH_DEFAULT_ONLY
+            )
+        }.getOrNull()
+        val info = resolveInfo?.activityInfo ?: return null
+        val pkg = info.packageName
+        val name = info.name
+        if (pkg.isNullOrBlank() || name.isNullOrBlank()) return null
+        return ComponentName(pkg, name)
     }
 
     private fun isProtectedExternalTarget(pkg: String): Boolean =
