@@ -388,10 +388,11 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
                                 param.args.getOrNull(1)
                             )
                             if (redirected) {
-                                // ActivityManager.START_SUCCESS: the launch was
-                                // handed to the new YAMF window, skip placing it
-                                // inside the source virtual display.
-                                param.result = 0
+                                // Cancel this launch cleanly (START_CANCELED = -94)
+                                // and let YAMFManager open the target in its own
+                                // new window; returning success here made
+                                // ActivityStarter finish in an inconsistent state.
+                                param.result = -94
                             }
                         }.onFailure {
                             log(TAG, "External launch redirect hook failed", it)

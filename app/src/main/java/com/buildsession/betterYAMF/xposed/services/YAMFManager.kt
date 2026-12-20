@@ -694,7 +694,11 @@ object YAMFManager : IYAMFManager.Stub() {
                 "BetterYAMF",
                 "Redirecting external launch $sourcePkg -> $targetPkg from display $sourceDisplayId"
             )
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
+            // Let the original (cancelled) activity-start transaction finish
+            // its bookkeeping and transitions before starting the new window.
+            // Launching immediately raced ActivityStarter's pool cleanup and
+            // produced "Already in the pool!"/transition mismatches.
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 runCatching {
                     createWindow(
                         StartCmd(
@@ -703,10 +707,14 @@ object YAMFManager : IYAMFManager.Stub() {
                             launchIntent = launchIntent
                         )
                     )
+                    Log.i(
+                        "BetterYAMF",
+                        "External launch redirected to new window: $targetComponent"
+                    )
                 }.onFailure {
                     log(TAG, "Unable to open external launch in a new YAMF window", it)
                 }
-            }
+            }, 250L)
             true
         }.onFailure {
             log(TAG, "External launch redirect failed", it)
