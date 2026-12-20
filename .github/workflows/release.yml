@@ -109,6 +109,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          set +e
           : > release-build.log
           # Keep debug (unit tests) and release KSP tasks in separate Gradle
           # invocations: both variants export to app/schemas and concurrent
