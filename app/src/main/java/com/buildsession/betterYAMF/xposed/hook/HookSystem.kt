@@ -384,7 +384,8 @@ class HookSystem : IXposedHookZygoteInit, IXposedHookLoadPackage {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         runCatching {
                             val args = param.args
-                            val types = param.method.parameterTypes
+                            val types = (param.method as? java.lang.reflect.Method)?.parameterTypes
+                                ?: return@runCatching
                             var intent: Intent? = null
                             var callingPackage: String? = null
                             var resultTo: IBinder? = null
